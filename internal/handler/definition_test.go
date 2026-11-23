@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dreambrother/oas-ls/internal/file"
+	"github.com/dreambrother/oas-ls/internal/testutil"
 	"github.com/owenrumney/go-lsp/lsp"
 	"github.com/owenrumney/go-lsp/servertest"
 )
@@ -145,6 +146,10 @@ func TestDefinition_UnknownFile(t *testing.T) {
 	if len(links) != 0 {
 		t.Fatal("expected 0 definition but was", len(links))
 	}
+}
+
+func loadTestdata(t *testing.T, name string) (lsp.DocumentURI, string) {
+	return testutil.LoadTestData(t, name)
 }
 
 func definitionLinks(t *testing.T, h *servertest.Harness, uri lsp.DocumentURI, line, char int) []lsp.LocationLink {

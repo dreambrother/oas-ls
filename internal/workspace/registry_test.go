@@ -1,0 +1,312 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+	"time"
+
+	"github.com/dreambrother/oas-ls/internal/testutil"
+	"gopkg.in/yaml.v3"
+)
+
+func TestIndex(t *testing.T) {
+	log := testutil.NewLogger(t)
+	registry := NewRegistry(
+		log,
+		newFS(t),
+	)
+
+	registry.Index(
+		t.Context(),
+		[]string{
+			testutil.LoadTestDir(t, "ws1"),
+			testutil.LoadTestDir(t, "ws2"),
+		},
+		nil,
+	)
+	if !containsTestdataType("ws1/components.yaml#/First", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'First'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/Second", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'Second'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/Third", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'Third'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/ComplexFirst", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'ComplexFirst'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/ComplexSecond", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'ComplexSecond'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/ComplexThird", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'ComplexThird'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/Alias", registry.Schemas()) {
+		t.Errorf("%v doesn't contain '$ref' alias", registry.Schemas())
+	}
+	if containsTestdataType("ws1/components.yaml#/NotType", registry.Schemas()) {
+		t.Errorf("%v contains a mapping whose value looks like a type keyword", registry.Schemas())
+	}
+	if !containsTestdataType("ws2/internal/search.yaml#/components/schemas/SearchRequest", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'SearchRequest'", registry.Schemas())
+	}
+	if !containsTestdataType("ws2/internal/search.yaml#/components/schemas/SearchResult", registry.Schemas()) {
+		t.Errorf("%v doesn't contain 'SearchResult'", registry.Schemas())
+	}
+	// schemas must contain only schemas
+	if containsTestdataType("ws2/internal/search.yaml#/components/responses/SomeResponse", registry.Schemas()) {
+		t.Errorf("%v contains type from 'responses/'", registry.Schemas())
+	}
+}
+
+// TestRegistry_Index_ManyFiles indexes enough files to be split
+// into chunks across several workers, and checks that nothing is lost.
+func TestIndex_ManyFiles(t *testing.T) {
+	filesCount := 1000
+	schemasByFiles := make(map[string][]string, filesCount)
+	for i := range filesCount {
+		file := "f-" + strconv.Itoa(i)
+		schemas := make([]string, rand.IntN(10)+1)
+		for j := range schemas {
+			schemas[j] = "File" + strconv.Itoa(i) + "Type" + strconv.Itoa(j)
+		}
+		schemasByFiles[file] = schemas
+	}
+	source := testutil.FakeFileSource{
+		SchemasByFiles: schemasByFiles,
+	}
+	registry := NewRegistry(
+		testutil.NewLogger(t),
+		&source,
+	)
+
+	registry.Index(t.Context(), nil, nil)
+	for file, schemas := range schemasByFiles {
+		for _, typ := range schemas {
+			if s, ok := getSchema(file+"#/"+typ, registry.Schemas()); !ok || typ != s.Name {
+				t.Errorf("type %s in file %s not found", typ, file)
+			}
+		}
+	}
+}
+
+func TestIndex_SkipsUnindexableFiles(t *testing.T) {
+	root := t.TempDir()
+	writeFile := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	writeFile("valid.yaml", "Foo:\n  type: object\n")
+	// a sequence root is valid YAML but not an OpenAPI document
+	writeFile("sequence.yaml", "- type: object\n- type: object\n")
+	// not parseable at all
+	writeFile("broken.yaml", "foo: [unclosed\n")
+
+	log := testutil.NewLogger(t)
+	registry := NewRegistry(log, newFS(t))
+	registry.Index(t.Context(), []string{root}, nil)
+
+	if len(registry.Schemas()) != 1 {
+		t.Fatalf("expected only the valid file to be indexed, got %v", registry.Schemas())
+	}
+	wantKey := filepath.Join(root, "valid.yaml") + "#/Foo"
+	if !containsType(wantKey, registry.Schemas()) {
+		t.Errorf("%q not found in %v", wantKey, registry.Schemas())
+	}
+}
+
+// errReadWorkspace returns one file that always fails to read.
+type errReadWorkspace struct{}
+
+func (errReadWorkspace) IndexableFiles(context.Context, []string, []string) []string {
+	return []string{"/virtual/broken.yaml"}
+}
+
+func (errReadWorkspace) ReadFile(string) ([]byte, error) {
+	return nil, errors.New("read failed")
+}
+
+func TestIndex_SkipsUnreadableFile(t *testing.T) {
+	registry := NewRegistry(testutil.NewLogger(t), errReadWorkspace{})
+
+	registry.Index(t.Context(), nil, nil)
+
+	if len(registry.Schemas()) != 0 {
+		t.Errorf("expected no schemas after a read error, got %v", registry.Schemas())
+	}
+}
+
+func TestIndex_StopsOnCancelledContext(t *testing.T) {
+	schemasByFiles := make(map[string][]string, 100)
+	for i := range 100 {
+		schemasByFiles["f-"+strconv.Itoa(i)] = []string{"Type" + strconv.Itoa(i)}
+	}
+	registry := NewRegistry(
+		testutil.NewLogger(t),
+		&testutil.FakeFileSource{SchemasByFiles: schemasByFiles},
+	)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		registry.Index(ctx, nil, nil)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Index() did not return after the context was cancelled")
+	}
+}
+
+func TestReindex_EmptyIndex(t *testing.T) {
+	log := testutil.NewLogger(t)
+	registry := NewRegistry(
+		log,
+		newFS(t),
+	)
+
+	registry.Reindex(
+		t.Context(),
+		"test.yaml",
+		"Foo:\n  type: object\n",
+	)
+
+	if !containsType("test.yaml#/Foo", registry.Schemas()) {
+		t.Errorf("%v doesn't contain test.yaml#/Foo", registry.Schemas())
+	}
+}
+
+func TestReindex_EmptyIndex_UnparsableFile(t *testing.T) {
+	log := testutil.NewLogger(t)
+	registry := NewRegistry(
+		log,
+		newFS(t),
+	)
+
+	registry.Reindex(
+		t.Context(),
+		"test.yaml",
+		"Foo:\ntype\n",
+	)
+
+	if containsType("test.yaml#/Foo", registry.Schemas()) {
+		t.Errorf("%v contains unparsable type", registry.Schemas())
+	}
+}
+
+func TestReindex_PrefilledIndex(t *testing.T) {
+	log := testutil.NewLogger(t)
+	registry := NewRegistry(
+		log,
+		newFS(t),
+	)
+	registry.Index(
+		t.Context(),
+		[]string{
+			testutil.LoadTestDir(t, "ws1"),
+		},
+		nil,
+	)
+
+	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", "ws1/components.yaml"))
+	registry.Reindex(
+		t.Context(),
+		fullPath,
+		"Foo:\n  type: object\n",
+	)
+
+	if containsTestdataType("ws1/components.yaml#/First", registry.Schemas()) {
+		t.Errorf("%v contains rewritten 'First'", registry.Schemas())
+	}
+	if !containsTestdataType("ws1/components.yaml#/Foo", registry.Schemas()) {
+		t.Errorf("%v must contain 'Foo'", registry.Schemas())
+	}
+}
+
+func TestReindex_PrefilledIndex_UnparsableFile(t *testing.T) {
+	log := testutil.NewLogger(t)
+	registry := NewRegistry(
+		log,
+		newFS(t),
+	)
+	registry.Index(
+		t.Context(),
+		[]string{
+			testutil.LoadTestDir(t, "ws1"),
+		},
+		nil,
+	)
+
+	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", "ws1/components.yaml"))
+	registry.Reindex(
+		t.Context(),
+		fullPath,
+		"Foo:\ntype\n",
+	)
+
+	if !containsTestdataType("ws1/components.yaml#/First", registry.Schemas()) {
+		t.Errorf("%v must contain 'First'", registry.Schemas())
+	}
+}
+
+func containsTestdataType(typeName string, schemas []Schema) bool {
+	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", typeName))
+	return containsType(fullPath, schemas)
+}
+
+func containsType(typeName string, schemas []Schema) bool {
+	_, ok := getSchema(typeName, schemas)
+	return ok
+}
+
+func getSchema(typeName string, schemas []Schema) (Schema, bool) {
+	for _, s := range schemas {
+		if s.File+"#/"+s.Pointer == typeName {
+			return s, true
+		}
+	}
+	return Schema{}, false
+}
+
+func TestIsSchema(t *testing.T) {
+	tests := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{name: "type key", src: "Foo:\n  type: object\n", want: true},
+		{name: "description before type", src: "Foo:\n  description: hello\n  type: object\n", want: true},
+		{name: "allOf", src: "Foo:\n  allOf:\n    - $ref: '#/Bar'\n", want: true},
+		{name: "oneOf", src: "Foo:\n  oneOf:\n    - $ref: '#/Bar'\n", want: true},
+		{name: "anyOf", src: "Foo:\n  anyOf:\n    - $ref: '#/Bar'\n", want: true},
+		{name: "$ref alias", src: "Foo:\n  $ref: '#/Bar'\n", want: true},
+		{name: "keyword as value", src: "Foo:\n  description: type\n", want: false},
+		{name: "other keyword as value", src: "Foo:\n  title: allOf\n", want: false},
+		{name: "scalar", src: "Foo: bar\n", want: false},
+		{name: "sequence", src: "Foo:\n  - bar\n", want: false},
+		{name: "empty mapping", src: "Foo: {}\n", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var doc yaml.Node
+			if err := yaml.Unmarshal([]byte(tt.src), &doc); err != nil {
+				t.Fatalf("unmarshal %q: %v", tt.src, err)
+			}
+			if got := isSchema(doc.Content[0].Content[1]); got != tt.want {
+				t.Errorf("isSchema(%q) = %v, want %v", tt.src, got, tt.want)
+			}
+		})
+	}
+}

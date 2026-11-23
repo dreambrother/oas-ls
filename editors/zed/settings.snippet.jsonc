@@ -10,10 +10,12 @@
   "lsp": {
     "oas-ls": {
       // Optional: point to a locally built binary instead of relying on PATH.
+      // Use "env" to set the server log level (stderr); it works with a PATH
+      // binary too, so "path" can be omitted.
       // "binary": {
       //   "path": "/home/user/.go/bin/oas-ls",
       //   "arguments": [],
-      //   "env": {}
+      //   "env": { "OAS_LS_LOG_LEVEL": "debug" }
       // }
     }
   }

@@ -1,0 +1,233 @@
+package workspace
+
+import (
+	"context"
+	"log/slog"
+	"maps"
+	"runtime"
+	"slices"
+	"sync"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Schema struct {
+	Name    string
+	File    string
+	Pointer string
+	Line    int
+	Start   int
+	End     int
+}
+
+type FileSource interface {
+	// IndexableFiles returns the YAML files to index under roots, skipping
+	// excludeDirs (relative to each root) and VCS metadata. It is best effort:
+	// unreadable entries are logged and skipped.
+	IndexableFiles(context.Context, []string, []string) []string
+	ReadFile(string) ([]byte, error)
+}
+
+type Registry struct {
+	schemasByFile map[string][]Schema
+	log           *slog.Logger
+	workspace     FileSource
+	mu            sync.RWMutex
+}
+
+func NewRegistry(log *slog.Logger, workspace FileSource) *Registry {
+	return &Registry{
+		schemasByFile: make(map[string][]Schema),
+		log:           log,
+		workspace:     workspace,
+	}
+}
+
+func (reg *Registry) Schemas() []Schema {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	cap := 0
+	for _, schemas := range reg.schemasByFile {
+		cap += len(schemas)
+	}
+	res := make([]Schema, 0, cap)
+	for _, schemas := range reg.schemasByFile {
+		res = append(res, schemas...)
+	}
+	return res
+}
+
+// Index builds the schema index for the given workspace folders. It is best
+// effort: unreadable folders and files are logged and skipped.
+func (reg *Registry) Index(ctx context.Context, roots []string, excludeDirs []string) {
+	toIndex := reg.workspace.IndexableFiles(ctx, roots, excludeDirs)
+	log := reg.log.With("operation", "index")
+	log.DebugContext(ctx, "start", "count", len(toIndex))
+
+	schemas := reg.collectSchemas(ctx, log, toIndex)
+	reg.mu.Lock()
+	reg.schemasByFile = schemas
+	reg.mu.Unlock()
+
+	log.DebugContext(ctx, "finish", "schemas count", len(reg.Schemas()))
+}
+
+// TODO log in handler?
+func (reg *Registry) Reindex(ctx context.Context, path string, text string) {
+	log := reg.log.With("operation", "reindex opened file", "file", path)
+	log.DebugContext(ctx, "start")
+
+	schemas, ok := collectSchemasFromBuf(ctx, log, path, []byte(text))
+	if ok {
+		reg.mu.Lock()
+		reg.schemasByFile[path] = schemas
+		reg.mu.Unlock()
+	}
+
+	log.DebugContext(ctx, "finish")
+}
+
+func (reg *Registry) collectSchemas(
+	ctx context.Context,
+	log *slog.Logger,
+	toIndex []string,
+) map[string][]Schema {
+	chunks := slices.Collect(slices.Chunk(toIndex, 50)) // TODO collect is not needed (numChunks := (len(s) + n - 1) / n)
+
+	q := make(chan []string, len(chunks))
+	res := make(chan map[string][]Schema)
+	wg := &sync.WaitGroup{}
+	wCount := min(len(chunks), max(1, runtime.NumCPU()/2))
+
+	for range wCount {
+		wg.Go(func() {
+			for c := range q {
+				select {
+				case res <- reg.collectSchemasFromChunk(ctx, log, c):
+				case <-ctx.Done():
+					return
+				}
+			}
+		})
+	}
+
+	go func() {
+		wg.Wait()
+		close(res)
+	}()
+
+	for _, c := range chunks {
+		q <- c
+	}
+	close(q)
+
+	schemasByFile := make(map[string][]Schema)
+	for r := range res {
+		maps.Copy(schemasByFile, r)
+	}
+	return schemasByFile
+}
+
+func (reg *Registry) collectSchemasFromChunk(
+	ctx context.Context,
+	log *slog.Logger,
+	toIndex []string,
+) map[string][]Schema {
+	res := make(map[string][]Schema, 0)
+	for _, f := range toIndex {
+		fileSchemas := make([]Schema, 0)
+		for _, s := range reg.collectSchemasFromFile(ctx, log, f) {
+			fileSchemas = append(fileSchemas, s)
+		}
+		res[f] = fileSchemas
+	}
+	return res
+}
+
+func (reg *Registry) collectSchemasFromFile(
+	ctx context.Context,
+	log *slog.Logger,
+	path string,
+) []Schema {
+	data, err := reg.workspace.ReadFile(path)
+	if err != nil {
+		log.WarnContext(ctx, "can't read file", "file", path, "error", err)
+		return nil
+	}
+	schemas, _ := collectSchemasFromBuf(ctx, log, path, data)
+	return schemas
+}
+
+func collectSchemasFromBuf(
+	ctx context.Context,
+	log *slog.Logger,
+	path string,
+	buf []byte,
+) ([]Schema, bool) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(buf, &doc); err != nil {
+		log.DebugContext(ctx, "can't unmarshal file", "file", path, "error", err)
+		return nil, false
+	}
+	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {
+		root := doc.Content[0]
+		if root.Kind != yaml.MappingNode { // not OpenAPI YAML
+			return nil, false
+		}
+		return collectSchemasFromNodes(doc.Content[0].Content, path, ""), true
+	}
+
+	return nil, false
+}
+
+func collectSchemasFromNodes(nodes []*yaml.Node, path string, prefix string) []Schema {
+	var res []Schema
+	for i := 1; i+1 <= len(nodes); i += 2 {
+		key := nodes[i-1]
+		value := nodes[i]
+		if isSchema(value) {
+			res = append(res, Schema{
+				Name:    key.Value,
+				File:    path, // TODO abs?
+				Pointer: prefix + key.Value,
+				Line:    key.Line,
+				// TODO Start, End
+			})
+		}
+		schemas, ok := componentSchemas(key, value)
+		if ok {
+			res = slices.AppendSeq(res, slices.Values(collectSchemasFromNodes(schemas, path, "components/schemas/")))
+		}
+	}
+	return res
+}
+
+func isSchema(node *yaml.Node) bool {
+	if node.Kind != yaml.MappingNode || len(node.Content) < 2 {
+		return false
+	}
+	for i := 0; i < len(node.Content); i += 2 { // only keys, content is [key, value, ...]
+		switch node.Content[i].Value {
+		case "type", "allOf", "oneOf", "anyOf", "$ref":
+			return true
+		}
+	}
+	return false
+}
+
+func componentSchemas(key *yaml.Node, value *yaml.Node) ([]*yaml.Node, bool) {
+	if key.Value != "components" || value.Kind != yaml.MappingNode {
+		return nil, false
+	}
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		if value.Content[i].Value != "schemas" {
+			continue
+		}
+		schemas := value.Content[i+1]
+		if schemas.Kind != yaml.MappingNode {
+			return nil, false
+		}
+		return schemas.Content, true
+	}
+	return nil, false
+}

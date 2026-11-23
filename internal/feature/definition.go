@@ -1,4 +1,4 @@
-package operation
+package feature
 
 import (
 	"context"
@@ -32,7 +32,11 @@ func Definition(
 		log.DebugContext(ctx, "line is not parseable", "line", line)
 		return nil, nil
 	}
-	path, _ := strings.CutPrefix(string(doc.URI()), "file://")
+	path, err := file.ToPath(doc.URI())
+	if err != nil {
+		log.WarnContext(ctx, "can't resolve document path", "error", err)
+		return nil, nil
+	}
 	loc, ok := findLocation(ref, path, docs)
 	if !ok {
 		log.DebugContext(ctx, "definition is not found", "definition", ref, "source", path)
@@ -81,7 +85,7 @@ func parseRef(line string) (ref string, start, end int, ok bool) {
 }
 
 func findLocation(ref string, docPath string, docs *document.Store) (lsp.Location, bool) {
-	path, specType, found := strings.Cut(ref, "#/")
+	path, pointer, found := strings.Cut(ref, "#/")
 	if !found {
 		refPath := filepath.Join(filepath.Dir(docPath), filepath.Clean(path))
 		if fileExists(refPath) { // if file click
@@ -106,12 +110,12 @@ func findLocation(ref string, docPath string, docs *document.Store) (lsp.Locatio
 		return lsp.Location{}, false
 	}
 
-	n, ok := resolveType(&doc, specType)
+	n, ok := resolvePointer(&doc, pointer)
 	if !ok {
 		return lsp.Location{}, false
 	}
 
-	start, end := position(data, n)
+	start, end := nodeRange(data, n)
 	return lsp.Location{
 		URI: file.ToDocumentURI(targetPath),
 		Range: lsp.Range{
@@ -138,7 +142,7 @@ func readFile(path string, docs *document.Store) ([]byte, bool) {
 	}
 }
 
-func resolveType(n *yaml.Node, t string) (*yaml.Node, bool) {
+func resolvePointer(n *yaml.Node, pointer string) (*yaml.Node, bool) {
 	if n.Kind != yaml.DocumentNode {
 		return nil, false
 	}
@@ -149,7 +153,7 @@ func resolveType(n *yaml.Node, t string) (*yaml.Node, bool) {
 
 	var title *yaml.Node
 	ok := true
-	for segment := range strings.SplitSeq(t, "/") {
+	for segment := range strings.SplitSeq(pointer, "/") {
 		title, n, ok = resolveSegment(n, segment)
 		if !ok {
 			return nil, false
@@ -170,10 +174,10 @@ func resolveSegment(n *yaml.Node, s string) (title *yaml.Node, content *yaml.Nod
 	return nil, nil, false
 }
 
-// Position converts a yaml.v3 node Position into an LSP Position. yaml.v3
-// reports 1-based lines and code-point columns, while LSP (given the advertised
-// UTF-16 encoding) uses 0-based lines and UTF-16 code-unit offsets.
-func position(data []byte, n *yaml.Node) (start, end lsp.Position) {
+// nodeRange converts a yaml.v3 node into an LSP Range. yaml.v3 reports 1-based
+// lines and code-point columns, while LSP (given the advertised UTF-16
+// encoding) uses 0-based lines and UTF-16 code-unit offsets.
+func nodeRange(data []byte, n *yaml.Node) (start, end lsp.Position) {
 	line := n.Line - 1
 	var text string
 	if lines := strings.Split(string(data), "\n"); line >= 0 && line < len(lines) {

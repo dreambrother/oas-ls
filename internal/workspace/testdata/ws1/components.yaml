@@ -1,0 +1,30 @@
+First:
+  type: object
+
+Second:
+  type: object
+
+Third:
+  description: 'Third type'
+  type: object
+
+ComplexFirst:
+  description: 'Complex first type'
+  allOf:
+    - $ref: '#/First'
+
+ComplexSecond:
+  oneOf:
+    - $ref: '#/First'
+
+ComplexThird:
+  anyOf:
+    - $ref: '#/First'
+
+Alias:
+  $ref: '#/First'
+
+NotType:
+  description: 'type'
+
+Incomplete:

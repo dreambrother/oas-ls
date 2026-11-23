@@ -7,13 +7,34 @@ import (
 	"os"
 
 	"github.com/dreambrother/oas-ls/internal/handler"
+	"github.com/dreambrother/oas-ls/internal/workspace"
+	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/server"
 )
 
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	srv := server.NewServer(handler.NewHandler(logger), server.WithLogger(logger))
-	if err := srv.Run(context.Background(), server.RunStdio()); err != nil {
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel()}))
+	schemaRegistry := workspace.NewRegistry(logger, workspace.NewFS(logger))
+	srv := server.NewServer(
+		handler.NewHandler(logger, schemaRegistry, document.NewStore(), handler.NewTimerDebouncer()),
+		server.WithLogger(logger),
+	)
+	if err := srv.Run(ctx, server.RunStdio()); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// logLevel reads OAS_LS_LOG_LEVEL and falls back to info. The standard slog
+// names (debug, info, warn, error) are accepted in any case.
+func logLevel() slog.Level {
+	v := os.Getenv("OAS_LS_LOG_LEVEL")
+	if v == "" {
+		return slog.LevelInfo
+	}
+	var level slog.Level
+	if err := level.UnmarshalText([]byte(v)); err != nil {
+		return slog.LevelInfo // unknown value, keep the default
+	}
+	return level
 }
