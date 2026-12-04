@@ -306,6 +306,106 @@ func TestReindex_SkipsUnsupportedExtension(t *testing.T) {
 	}
 }
 
+func TestReindexFile_EmptyIndex(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "test.yaml")
+	if err := os.WriteFile(path, []byte("Foo:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	registry.ReindexFile(t.Context(), NewScope(nil, nil), path)
+
+	if !containsType(path+"#/Foo", registry.Schemas()) {
+		t.Errorf("%v doesn't contain %q", registry.Schemas(), path+"#/Foo")
+	}
+}
+
+func TestReindexFile_EmptyIndex_UnparsableFile(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "test.yaml")
+	if err := os.WriteFile(path, []byte("Foo:\ntype\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	registry.ReindexFile(t.Context(), NewScope(nil, nil), path)
+
+	if containsType(path+"#/Foo", registry.Schemas()) {
+		t.Errorf("%v contains unparsable type", registry.Schemas())
+	}
+}
+
+func TestReindexFile_PrefilledIndex(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "components.yaml")
+	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+	registry.Index(t.Context(), scope)
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	if err := os.WriteFile(path, []byte("Foo:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("rewrite %s: %v", path, err)
+	}
+	registry.ReindexFile(t.Context(), scope, path)
+
+	if containsType(path+"#/First", registry.Schemas()) {
+		t.Errorf("%v contains rewritten 'First'", registry.Schemas())
+	}
+	if !containsType(path+"#/Foo", registry.Schemas()) {
+		t.Errorf("%v must contain 'Foo'", registry.Schemas())
+	}
+}
+
+func TestReindexFile_SkipsExcludedDirs(t *testing.T) {
+	root := t.TempDir()
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, []string{"vendor", "internal/generated"})
+
+	for _, rel := range []string{
+		filepath.Join("vendor", "schema.yaml"),
+		filepath.Join("internal", "generated", "schema.yaml"),
+	} {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+		}
+		if err := os.WriteFile(path, []byte("Excluded:\n  type: object\n"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", path, err)
+		}
+		registry.ReindexFile(t.Context(), scope, path)
+	}
+	if got := registry.Schemas(); len(got) != 0 {
+		t.Fatalf("excluded files were indexed: %v", got)
+	}
+
+	included := filepath.Join(root, "schema.yaml")
+	if err := os.WriteFile(included, []byte("Included:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", included, err)
+	}
+	registry.ReindexFile(t.Context(), scope, included)
+	if !containsType(included+"#/Included", registry.Schemas()) {
+		t.Errorf("%q was not indexed", included+"#/Included")
+	}
+}
+
+func TestReindexFile_SkipsUnreadableFile(t *testing.T) {
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	path := filepath.Join(t.TempDir(), "missing.yaml")
+
+	registry.ReindexFile(t.Context(), NewScope(nil, nil), path)
+
+	if got := registry.Schemas(); len(got) != 0 {
+		t.Errorf("expected no schemas after a read error, got %v", got)
+	}
+}
+
 func containsTestdataType(typeName string, schemas []Schema) bool {
 	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", typeName))
 	return containsType(fullPath, schemas)

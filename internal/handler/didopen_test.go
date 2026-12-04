@@ -20,6 +20,8 @@ func (d *countingDebouncer) Debounce(string, time.Duration, func()) { d.calls++ 
 
 func (d *countingDebouncer) Stop() {}
 
+func (d *countingDebouncer) Cancel(string) {}
+
 func TestDidOpen_ReindexesBuffer(t *testing.T) {
 	store := document.NewStore()
 	uri := lsp.DocumentURI("file:///tmp/schema.yaml")

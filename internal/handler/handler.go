@@ -20,12 +20,14 @@ const reindexDelay = time.Second * 3
 type SchemaRegistry interface {
 	Index(context.Context, workspace.Scope)
 	Reindex(context.Context, workspace.Scope, string, string)
+	ReindexFile(context.Context, workspace.Scope, string)
 	Schemas() []workspace.Schema
 }
 
 type Debouncer interface {
 	Debounce(string, time.Duration, func())
 	Stop()
+	Cancel(string)
 }
 
 type Handler struct {
@@ -153,6 +155,16 @@ func (h *Handler) DidChange(ctx context.Context, params *lsp.DidChangeTextDocume
 
 func (h *Handler) DidClose(ctx context.Context, params *lsp.DidCloseTextDocumentParams) error {
 	h.documents.Close(params)
+
+	uri := params.TextDocument.URI
+	h.debouncer.Cancel(string(uri))
+	path, err := file.ToPath(uri)
+	if err != nil {
+		h.log.ErrorContext(ctx, "Can't parse file path", "doc", uri, "error", err)
+		return nil
+	}
+	h.schemaRegistry.ReindexFile(ctx, h.scope, path)
+
 	return nil
 }
 

@@ -27,6 +27,9 @@ func (reg *FakeSchemaRegistry) Schemas() []workspace.Schema {
 func (ref *FakeSchemaRegistry) Reindex(_ context.Context, _ workspace.Scope, _ string, _ string) {
 }
 
+func (ref *FakeSchemaRegistry) ReindexFile(_ context.Context, _ workspace.Scope, _ string) {
+}
+
 type ImmediateDebouncer struct {
 }
 
@@ -35,6 +38,8 @@ func (d *ImmediateDebouncer) Debounce(key string, duration time.Duration, f func
 }
 
 func (d *ImmediateDebouncer) Stop() {}
+
+func (d *ImmediateDebouncer) Cancel(string) {}
 
 func newTestServer(t *testing.T, opts ...servertest.Option) *servertest.Harness {
 	return newTestServerWithRegistry(t, &FakeSchemaRegistry{}, opts...)

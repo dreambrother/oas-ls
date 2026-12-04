@@ -12,10 +12,12 @@ import (
 	"github.com/owenrumney/go-lsp/lsp"
 )
 
-// recordingRegistry remembers the text of the last Reindex call per file.
+// recordingRegistry remembers the text of the last Reindex call per file and
+// which files were reindexed from disk via ReindexFile.
 type recordingRegistry struct {
-	mu        sync.Mutex
-	reindexed map[string]string
+	mu             sync.Mutex
+	reindexed      map[string]string
+	reindexedFiles map[string]bool
 }
 
 func (reg *recordingRegistry) Index(context.Context, workspace.Scope) {}
@@ -29,6 +31,15 @@ func (reg *recordingRegistry) Reindex(_ context.Context, _ workspace.Scope, path
 		reg.reindexed = make(map[string]string)
 	}
 	reg.reindexed[path] = text
+}
+
+func (reg *recordingRegistry) ReindexFile(_ context.Context, _ workspace.Scope, path string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.reindexedFiles == nil {
+		reg.reindexedFiles = make(map[string]bool)
+	}
+	reg.reindexedFiles[path] = true
 }
 
 // firstCallDebouncer keeps only the first callback per key, so a handler that
@@ -51,6 +62,8 @@ func (d *firstCallDebouncer) Debounce(key string, _ time.Duration, f func()) {
 }
 
 func (d *firstCallDebouncer) Stop() {}
+
+func (d *firstCallDebouncer) Cancel(string) {}
 
 func (d *firstCallDebouncer) fire() {
 	d.mu.Lock()

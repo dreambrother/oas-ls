@@ -72,7 +72,6 @@ func (reg *Registry) Index(ctx context.Context, scope Scope) {
 	log.DebugContext(ctx, "finish", "schemas count", len(reg.Schemas()))
 }
 
-// TODO log in handler?
 func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text string) {
 	log := reg.log.With("operation", "reindex opened file", "file", path)
 	if !scope.Indexable(path) {
@@ -83,6 +82,26 @@ func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text
 	log.DebugContext(ctx, "start")
 
 	schemas, ok := collectSchemasFromBuf(ctx, log, path, []byte(text))
+	if ok {
+		reg.mu.Lock()
+		reg.schemasByFile[path] = schemas
+		reg.mu.Unlock()
+	}
+
+	log.DebugContext(ctx, "finish")
+}
+
+func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) {
+	log := reg.log.With("operation", "reindex file", "file", path)
+	if !scope.Indexable(path) {
+		log.DebugContext(ctx, "skip file outside index scope")
+		return
+	}
+
+	log.DebugContext(ctx, "start")
+
+	schemas, ok := reg.collectSchemasFromFile(ctx, log, path)
+	// TODO file doesn't exist - drop index
 	if ok {
 		reg.mu.Lock()
 		reg.schemasByFile[path] = schemas
@@ -141,7 +160,8 @@ func (reg *Registry) collectSchemasFromChunk(
 	res := make(map[string][]Schema, 0)
 	for _, f := range toIndex {
 		fileSchemas := make([]Schema, 0)
-		for _, s := range reg.collectSchemasFromFile(ctx, log, f) {
+		schemas, _ := reg.collectSchemasFromFile(ctx, log, f)
+		for _, s := range schemas {
 			fileSchemas = append(fileSchemas, s)
 		}
 		res[f] = fileSchemas
@@ -153,14 +173,14 @@ func (reg *Registry) collectSchemasFromFile(
 	ctx context.Context,
 	log *slog.Logger,
 	path string,
-) []Schema {
+) ([]Schema, bool) {
 	data, err := reg.workspace.ReadFile(path)
 	if err != nil {
 		log.WarnContext(ctx, "can't read file", "file", path, "error", err)
-		return nil
+		return nil, false
 	}
-	schemas, _ := collectSchemasFromBuf(ctx, log, path, data)
-	return schemas
+	schemas, ok := collectSchemasFromBuf(ctx, log, path, data)
+	return schemas, ok
 }
 
 func collectSchemasFromBuf(

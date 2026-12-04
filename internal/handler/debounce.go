@@ -55,6 +55,16 @@ func (d *TimerDebouncer) Debounce(key string, duration time.Duration, f func()) 
 	d.pending[key] = call
 }
 
+func (d *TimerDebouncer) Cancel(path string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if call, ok := d.pending[path]; ok {
+		call.timer.Stop()
+		delete(d.pending, path)
+	}
+}
+
 // Stop cancels all pending callbacks.
 func (d *TimerDebouncer) Stop() {
 	d.mu.Lock()

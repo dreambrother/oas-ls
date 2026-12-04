@@ -99,3 +99,19 @@ func TestDebounce_StopCancelsPending(t *testing.T) {
 	case <-time.After(200 * time.Millisecond):
 	}
 }
+
+func TestDebounce_Cancel(t *testing.T) {
+	debouncer := &TimerDebouncer{}
+	calls := make(chan struct{}, 1)
+
+	debouncer.Debounce("1", 50*time.Millisecond, func() {
+		calls <- struct{}{}
+	})
+	debouncer.Cancel("1")
+
+	select {
+	case <-calls:
+		t.Fatal("expected the pending call to be canceled by Cancel")
+	case <-time.After(200 * time.Millisecond):
+	}
+}
