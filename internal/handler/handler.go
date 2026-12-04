@@ -18,8 +18,8 @@ import (
 const reindexDelay = time.Second * 3
 
 type SchemaRegistry interface {
-	Index(context.Context, []string, []string)
-	Reindex(context.Context, string, string)
+	Index(context.Context, workspace.Scope)
+	Reindex(context.Context, workspace.Scope, string, string)
 	Schemas() []workspace.Schema
 }
 
@@ -33,6 +33,7 @@ type Handler struct {
 	log            *slog.Logger
 	schemaRegistry SchemaRegistry
 	debouncer      Debouncer
+	scope          workspace.Scope
 }
 
 func NewHandler(
@@ -54,8 +55,9 @@ func (h *Handler) Initialize(ctx context.Context, params *lsp.InitializeParams) 
 
 	roots := workspaceRoots(ctx, h.log, params)
 	opts := h.parseOptions(ctx, params)
+	h.scope = workspace.NewScope(roots, opts.ExcludeDirs)
 	// TODO async
-	h.schemaRegistry.Index(ctx, roots, opts.ExcludeDirs)
+	h.schemaRegistry.Index(ctx, h.scope)
 
 	return &lsp.InitializeResult{
 		Capabilities: lsp.ServerCapabilities{PositionEncoding: &encoding},
@@ -120,7 +122,7 @@ func (h *Handler) DidOpen(ctx context.Context, params *lsp.DidOpenTextDocumentPa
 		return nil
 	}
 
-	h.schemaRegistry.Reindex(ctx, path, doc.Text())
+	h.schemaRegistry.Reindex(ctx, h.scope, path, doc.Text())
 	return nil
 }
 
@@ -143,7 +145,7 @@ func (h *Handler) DidChange(ctx context.Context, params *lsp.DidChangeTextDocume
 		if !ok {
 			return
 		}
-		h.schemaRegistry.Reindex(ctx, path, text)
+		h.schemaRegistry.Reindex(ctx, h.scope, path, text)
 	})
 
 	return nil

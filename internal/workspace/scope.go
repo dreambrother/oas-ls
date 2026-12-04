@@ -1,0 +1,67 @@
+package workspace
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+// Scope describes which files belong to the workspace index: the workspace
+// roots and the directories excluded from indexing. The same scope is used for
+// the initial scan and for per-file reindexing, so both apply identical rules.
+type Scope struct {
+	roots       []string
+	excludeDirs []string // cleaned, relative to each root
+	excludedAbs []string // absolute excluded directories
+}
+
+func NewScope(roots []string, excludeDirs []string) Scope {
+	cleaned, _ := CleanExcludeDirs(excludeDirs)
+
+	excludedAbs := make([]string, 0, len(roots)*len(cleaned))
+	for _, root := range roots {
+		for _, dir := range cleaned {
+			excludedAbs = append(excludedAbs, filepath.Join(root, dir))
+		}
+	}
+
+	return Scope{
+		roots:       slices.Clone(roots),
+		excludeDirs: cleaned,
+		excludedAbs: excludedAbs,
+	}
+}
+
+// Roots returns the workspace roots.
+func (s Scope) Roots() []string {
+	return slices.Clone(s.roots)
+}
+
+// ExcludeDirs returns the cleaned directories excluded from indexing, relative
+// to each workspace root.
+func (s Scope) ExcludeDirs() []string {
+	return slices.Clone(s.excludeDirs)
+}
+
+// Indexable reports whether path belongs to the index: it must have a
+// supported YAML extension and must not be inside an excluded directory.
+func (s Scope) Indexable(path string) bool {
+	if !shouldIndex(path) {
+		return false
+	}
+	for _, dir := range s.excludedAbs {
+		if isUnder(path, dir) {
+			return false
+		}
+	}
+	return true
+}
+
+// isUnder reports whether path is dir itself or lies inside it.
+func isUnder(path, dir string) bool {
+	rel, err := filepath.Rel(dir, path)
+	if err != nil || filepath.IsAbs(rel) {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}

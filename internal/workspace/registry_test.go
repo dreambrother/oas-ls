@@ -23,11 +23,13 @@ func TestIndex(t *testing.T) {
 
 	registry.Index(
 		t.Context(),
-		[]string{
-			testutil.LoadTestDir(t, "ws1"),
-			testutil.LoadTestDir(t, "ws2"),
-		},
-		nil,
+		NewScope(
+			[]string{
+				testutil.LoadTestDir(t, "ws1"),
+				testutil.LoadTestDir(t, "ws2"),
+			},
+			nil,
+		),
 	)
 	if !containsTestdataType("ws1/components.yaml#/First", registry.Schemas()) {
 		t.Errorf("%v doesn't contain 'First'", registry.Schemas())
@@ -86,7 +88,7 @@ func TestIndex_ManyFiles(t *testing.T) {
 		&source,
 	)
 
-	registry.Index(t.Context(), nil, nil)
+	registry.Index(t.Context(), NewScope(nil, nil))
 	for file, schemas := range schemasByFiles {
 		for _, typ := range schemas {
 			if s, ok := getSchema(file+"#/"+typ, registry.Schemas()); !ok || typ != s.Name {
@@ -112,7 +114,7 @@ func TestIndex_SkipsUnindexableFiles(t *testing.T) {
 
 	log := testutil.NewLogger(t)
 	registry := NewRegistry(log, newFS(t))
-	registry.Index(t.Context(), []string{root}, nil)
+	registry.Index(t.Context(), NewScope([]string{root}, nil))
 
 	if len(registry.Schemas()) != 1 {
 		t.Fatalf("expected only the valid file to be indexed, got %v", registry.Schemas())
@@ -137,7 +139,7 @@ func (errReadWorkspace) ReadFile(string) ([]byte, error) {
 func TestIndex_SkipsUnreadableFile(t *testing.T) {
 	registry := NewRegistry(testutil.NewLogger(t), errReadWorkspace{})
 
-	registry.Index(t.Context(), nil, nil)
+	registry.Index(t.Context(), NewScope(nil, nil))
 
 	if len(registry.Schemas()) != 0 {
 		t.Errorf("expected no schemas after a read error, got %v", registry.Schemas())
@@ -160,7 +162,7 @@ func TestIndex_StopsOnCancelledContext(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		registry.Index(ctx, nil, nil)
+		registry.Index(ctx, NewScope(nil, nil))
 	}()
 
 	select {
@@ -179,6 +181,7 @@ func TestReindex_EmptyIndex(t *testing.T) {
 
 	registry.Reindex(
 		t.Context(),
+		NewScope(nil, nil),
 		"test.yaml",
 		"Foo:\n  type: object\n",
 	)
@@ -197,6 +200,7 @@ func TestReindex_EmptyIndex_UnparsableFile(t *testing.T) {
 
 	registry.Reindex(
 		t.Context(),
+		NewScope(nil, nil),
 		"test.yaml",
 		"Foo:\ntype\n",
 	)
@@ -212,17 +216,13 @@ func TestReindex_PrefilledIndex(t *testing.T) {
 		log,
 		newFS(t),
 	)
-	registry.Index(
-		t.Context(),
-		[]string{
-			testutil.LoadTestDir(t, "ws1"),
-		},
-		nil,
-	)
+	scope := NewScope([]string{testutil.LoadTestDir(t, "ws1")}, nil)
+	registry.Index(t.Context(), scope)
 
 	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", "ws1/components.yaml"))
 	registry.Reindex(
 		t.Context(),
+		scope,
 		fullPath,
 		"Foo:\n  type: object\n",
 	)
@@ -241,23 +241,68 @@ func TestReindex_PrefilledIndex_UnparsableFile(t *testing.T) {
 		log,
 		newFS(t),
 	)
-	registry.Index(
-		t.Context(),
-		[]string{
-			testutil.LoadTestDir(t, "ws1"),
-		},
-		nil,
-	)
+	scope := NewScope([]string{testutil.LoadTestDir(t, "ws1")}, nil)
+	registry.Index(t.Context(), scope)
 
 	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", "ws1/components.yaml"))
 	registry.Reindex(
 		t.Context(),
+		scope,
 		fullPath,
 		"Foo:\ntype\n",
 	)
 
 	if !containsTestdataType("ws1/components.yaml#/First", registry.Schemas()) {
 		t.Errorf("%v must contain 'First'", registry.Schemas())
+	}
+}
+
+func TestReindex_SkipsExcludedDirs(t *testing.T) {
+	root := t.TempDir()
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, []string{"vendor", "internal/generated"})
+	registry.Index(t.Context(), scope)
+
+	for _, path := range []string{
+		filepath.Join(root, "vendor", "schema.yaml"),
+		filepath.Join(root, "internal", "generated", "schema.yaml"),
+	} {
+		registry.Reindex(t.Context(), scope, path, "Excluded:\n  type: object\n")
+	}
+	if got := registry.Schemas(); len(got) != 0 {
+		t.Fatalf("excluded files were indexed: %v", got)
+	}
+
+	included := filepath.Join(root, "schema.yaml")
+	registry.Reindex(t.Context(), scope, included, "Included:\n  type: object\n")
+	if !containsType(included+"#/Included", registry.Schemas()) {
+		t.Errorf("%q was not indexed", included+"#/Included")
+	}
+}
+
+func TestReindex_DoesNotExcludeSimilarPrefix(t *testing.T) {
+	root := t.TempDir()
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, []string{"vendor"})
+	registry.Index(t.Context(), scope)
+
+	path := filepath.Join(root, "vendor2", "schema.yaml")
+	registry.Reindex(t.Context(), scope, path, "Included:\n  type: object\n")
+	if !containsType(path+"#/Included", registry.Schemas()) {
+		t.Errorf("%q was not indexed", path+"#/Included")
+	}
+}
+
+func TestReindex_SkipsUnsupportedExtension(t *testing.T) {
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	root := t.TempDir()
+	scope := NewScope(nil, nil)
+
+	for _, name := range []string{"schema.json", "schema.txt", "schema"} {
+		registry.Reindex(t.Context(), scope, filepath.Join(root, name), "Foo:\n  type: object\n")
+	}
+	if got := registry.Schemas(); len(got) != 0 {
+		t.Fatalf("files with unsupported extensions were indexed: %v", got)
 	}
 }
 

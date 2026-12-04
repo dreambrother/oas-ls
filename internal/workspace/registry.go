@@ -57,10 +57,10 @@ func (reg *Registry) Schemas() []Schema {
 	return res
 }
 
-// Index builds the schema index for the given workspace folders. It is best
-// effort: unreadable folders and files are logged and skipped.
-func (reg *Registry) Index(ctx context.Context, roots []string, excludeDirs []string) {
-	toIndex := reg.workspace.IndexableFiles(ctx, roots, excludeDirs)
+// Index builds the schema index for the given scope. It is best effort:
+// unreadable folders and files are logged and skipped.
+func (reg *Registry) Index(ctx context.Context, scope Scope) {
+	toIndex := reg.workspace.IndexableFiles(ctx, scope.Roots(), scope.ExcludeDirs())
 	log := reg.log.With("operation", "index")
 	log.DebugContext(ctx, "start", "count", len(toIndex))
 
@@ -73,8 +73,13 @@ func (reg *Registry) Index(ctx context.Context, roots []string, excludeDirs []st
 }
 
 // TODO log in handler?
-func (reg *Registry) Reindex(ctx context.Context, path string, text string) {
+func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text string) {
 	log := reg.log.With("operation", "reindex opened file", "file", path)
+	if !scope.Indexable(path) {
+		log.DebugContext(ctx, "skip file outside index scope")
+		return
+	}
+
 	log.DebugContext(ctx, "start")
 
 	schemas, ok := collectSchemasFromBuf(ctx, log, path, []byte(text))

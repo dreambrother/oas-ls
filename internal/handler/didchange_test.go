@@ -18,11 +18,11 @@ type recordingRegistry struct {
 	reindexed map[string]string
 }
 
-func (reg *recordingRegistry) Index(context.Context, []string, []string) {}
+func (reg *recordingRegistry) Index(context.Context, workspace.Scope) {}
 
 func (reg *recordingRegistry) Schemas() []workspace.Schema { return nil }
 
-func (reg *recordingRegistry) Reindex(_ context.Context, path string, text string) {
+func (reg *recordingRegistry) Reindex(_ context.Context, _ workspace.Scope, path string, text string) {
 	reg.mu.Lock()
 	defer reg.mu.Unlock()
 	if reg.reindexed == nil {

@@ -19,8 +19,8 @@ func TestInitialize_NoOptions(t *testing.T) {
 		servertest.WithInitializeParams(&lsp.InitializeParams{}),
 	)
 
-	if len(fake.IndexExcludes) != 0 {
-		t.Fatal("expected no exclude dirs but was", fake.IndexExcludes)
+	if excludes := fake.IndexScope.ExcludeDirs(); len(excludes) != 0 {
+		t.Fatal("expected no exclude dirs but was", excludes)
 	}
 }
 
@@ -32,8 +32,8 @@ func TestInitialize_WithOptions(t *testing.T) {
 		servertest.WithInitializeParams(&lsp.InitializeParams{InitializationOptions: json.RawMessage(`{"excludeDirs":["vendor"]}`)}),
 	)
 
-	if !slices.Equal(fake.IndexExcludes, []string{"vendor"}) {
-		t.Fatal("expected only 'vendor' exclude but was", fake.IndexExcludes)
+	if excludes := fake.IndexScope.ExcludeDirs(); !slices.Equal(excludes, []string{"vendor"}) {
+		t.Fatal("expected only 'vendor' exclude but was", excludes)
 	}
 }
 
@@ -47,8 +47,8 @@ func TestInitialize_InvalidExcludeDirsAreDropped(t *testing.T) {
 		}),
 	)
 
-	if !slices.Equal(fake.IndexExcludes, []string{"vendor"}) {
-		t.Fatal("expected only 'vendor' to survive but was", fake.IndexExcludes)
+	if excludes := fake.IndexScope.ExcludeDirs(); !slices.Equal(excludes, []string{"vendor"}) {
+		t.Fatal("expected only 'vendor' to survive but was", excludes)
 	}
 }
 
@@ -60,8 +60,8 @@ func TestInitialize_NullOptions(t *testing.T) {
 		servertest.WithInitializeParams(&lsp.InitializeParams{InitializationOptions: json.RawMessage(`null`)}),
 	)
 
-	if len(fake.IndexExcludes) != 0 {
-		t.Fatal("expected no exclude dirs but was", fake.IndexExcludes)
+	if excludes := fake.IndexScope.ExcludeDirs(); len(excludes) != 0 {
+		t.Fatal("expected no exclude dirs but was", excludes)
 	}
 }
 
@@ -75,8 +75,8 @@ func TestInitialize_MalformedOptions(t *testing.T) {
 		}),
 	)
 
-	if len(fake.IndexExcludes) != 0 {
-		t.Fatal("expected no exclude dirs but was", fake.IndexExcludes)
+	if excludes := fake.IndexScope.ExcludeDirs(); len(excludes) != 0 {
+		t.Fatal("expected no exclude dirs but was", excludes)
 	}
 }
 

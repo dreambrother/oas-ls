@@ -12,21 +12,19 @@ import (
 )
 
 type FakeSchemaRegistry struct {
-	schemas       []workspace.Schema
-	IndexRoots    []string
-	IndexExcludes []string
+	schemas    []workspace.Schema
+	IndexScope workspace.Scope
 }
 
-func (reg *FakeSchemaRegistry) Index(_ context.Context, roots []string, excludes []string) {
-	reg.IndexRoots = roots
-	reg.IndexExcludes = excludes
+func (reg *FakeSchemaRegistry) Index(_ context.Context, scope workspace.Scope) {
+	reg.IndexScope = scope
 }
 
 func (reg *FakeSchemaRegistry) Schemas() []workspace.Schema {
 	return reg.schemas
 }
 
-func (ref *FakeSchemaRegistry) Reindex(_ context.Context, _ string, _ string) {
+func (ref *FakeSchemaRegistry) Reindex(_ context.Context, _ workspace.Scope, _ string, _ string) {
 }
 
 type ImmediateDebouncer struct {
