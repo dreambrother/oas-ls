@@ -109,8 +109,19 @@ func (h *Handler) parseOptions(ctx context.Context, params *lsp.InitializeParams
 }
 
 func (h *Handler) DidOpen(ctx context.Context, params *lsp.DidOpenTextDocumentParams) error {
-	_, err := h.documents.Open(params)
-	return err
+	doc, err := h.documents.Open(params)
+	if err != nil {
+		return err
+	}
+
+	path, err := file.ToPath(params.TextDocument.URI)
+	if err != nil {
+		h.log.ErrorContext(ctx, "Can't parse file path", "doc", params.TextDocument.URI, "error", err)
+		return nil
+	}
+
+	h.schemaRegistry.Reindex(ctx, path, doc.Text())
+	return nil
 }
 
 func (h *Handler) DidChange(ctx context.Context, params *lsp.DidChangeTextDocumentParams) error {
