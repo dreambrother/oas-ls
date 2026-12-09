@@ -15,7 +15,7 @@ import (
 	"github.com/owenrumney/go-lsp/lsp"
 )
 
-const reindexDelay = time.Second * 3
+const reindexDelay = time.Second * 2
 
 type SchemaRegistry interface {
 	Index(context.Context, workspace.Scope)

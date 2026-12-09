@@ -2,10 +2,13 @@ package feature
 
 import (
 	"cmp"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
 	"github.com/dreambrother/oas-ls/internal/workspace"
 	"github.com/owenrumney/go-lsp/lsp"
@@ -46,6 +49,28 @@ func TestCompletion(t *testing.T) {
 		want := strings.TrimPrefix(schema.File, "/") + "#/" + schema.Pointer
 		expectCompletion(t, want, schema, completions)
 	}
+}
+
+func TestCompletion_SymlinkedBasePath(t *testing.T) {
+	realRoot := file.CanonicalDir(t.TempDir())
+	alias := filepath.Join(file.CanonicalDir(t.TempDir()), "alias")
+	if err := os.Symlink(realRoot, alias); err != nil {
+		t.Skipf("symlinks are not supported: %v", err)
+	}
+
+	schema := workspace.Schema{
+		Name:    "DataContainer",
+		File:    filepath.Join(realRoot, "components.yaml"),
+		Pointer: "DataContainer",
+	}
+	completions := Completion(
+		t.Context(),
+		testutil.NewLogger(t),
+		file.ToDocumentURI(filepath.Join(alias, "api.yaml")),
+		[]workspace.Schema{schema},
+	)
+
+	expectCompletion(t, "components.yaml#/DataContainer", schema, completions)
 }
 
 func TestCompletion_CurrentPathIsConsidered(t *testing.T) {

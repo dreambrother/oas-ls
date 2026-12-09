@@ -2,12 +2,15 @@ package workspace
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"maps"
+	"os"
 	"runtime"
 	"slices"
 	"sync"
 
+	"github.com/dreambrother/oas-ls/internal/file"
 	"gopkg.in/yaml.v3"
 )
 
@@ -73,6 +76,7 @@ func (reg *Registry) Index(ctx context.Context, scope Scope) {
 }
 
 func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text string) {
+	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "reindex opened file", "file", path)
 	if !scope.Indexable(path) {
 		log.DebugContext(ctx, "skip file outside index scope")
@@ -92,6 +96,7 @@ func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text
 }
 
 func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) {
+	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "reindex file", "file", path)
 	if !scope.Indexable(path) {
 		log.DebugContext(ctx, "skip file outside index scope")
@@ -101,10 +106,13 @@ func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) 
 	log.DebugContext(ctx, "start")
 
 	schemas, ok := reg.collectSchemasFromFile(ctx, log, path)
-	// TODO file doesn't exist - drop index
 	if ok {
 		reg.mu.Lock()
-		reg.schemasByFile[path] = schemas
+		if len(schemas) == 0 {
+			delete(reg.schemasByFile, path)
+		} else {
+			reg.schemasByFile[path] = schemas
+		}
 		reg.mu.Unlock()
 	}
 
@@ -160,7 +168,10 @@ func (reg *Registry) collectSchemasFromChunk(
 	res := make(map[string][]Schema, 0)
 	for _, f := range toIndex {
 		fileSchemas := make([]Schema, 0)
-		schemas, _ := reg.collectSchemasFromFile(ctx, log, f)
+		schemas, ok := reg.collectSchemasFromFile(ctx, log, f)
+		if !ok {
+			continue
+		}
 		for _, s := range schemas {
 			fileSchemas = append(fileSchemas, s)
 		}
@@ -176,8 +187,12 @@ func (reg *Registry) collectSchemasFromFile(
 ) ([]Schema, bool) {
 	data, err := reg.workspace.ReadFile(path)
 	if err != nil {
-		log.WarnContext(ctx, "can't read file", "file", path, "error", err)
-		return nil, false
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, true
+		} else {
+			log.WarnContext(ctx, "can't read file", "file", path, "error", err)
+			return nil, false
+		}
 	}
 	schemas, ok := collectSchemasFromBuf(ctx, log, path, data)
 	return schemas, ok
@@ -192,6 +207,7 @@ func collectSchemasFromBuf(
 	var doc yaml.Node
 	if err := yaml.Unmarshal(buf, &doc); err != nil {
 		log.DebugContext(ctx, "can't unmarshal file", "file", path, "error", err)
+		// TODO partial unmarshal?
 		return nil, false
 	}
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {

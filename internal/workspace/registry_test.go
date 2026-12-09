@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	fileutil "github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
 	"gopkg.in/yaml.v3"
 )
@@ -99,7 +100,7 @@ func TestIndex_ManyFiles(t *testing.T) {
 }
 
 func TestIndex_SkipsUnindexableFiles(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	writeFile := func(name, content string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0o644); err != nil {
@@ -186,8 +187,9 @@ func TestReindex_EmptyIndex(t *testing.T) {
 		"Foo:\n  type: object\n",
 	)
 
-	if !containsType("test.yaml#/Foo", registry.Schemas()) {
-		t.Errorf("%v doesn't contain test.yaml#/Foo", registry.Schemas())
+	wantKey := fileutil.CanonicalPath("test.yaml") + "#/Foo"
+	if !containsType(wantKey, registry.Schemas()) {
+		t.Errorf("%v doesn't contain %q", registry.Schemas(), wantKey)
 	}
 }
 
@@ -205,7 +207,8 @@ func TestReindex_EmptyIndex_UnparsableFile(t *testing.T) {
 		"Foo:\ntype\n",
 	)
 
-	if containsType("test.yaml#/Foo", registry.Schemas()) {
+	wantKey := fileutil.CanonicalPath("test.yaml") + "#/Foo"
+	if containsType(wantKey, registry.Schemas()) {
 		t.Errorf("%v contains unparsable type", registry.Schemas())
 	}
 }
@@ -258,7 +261,7 @@ func TestReindex_PrefilledIndex_UnparsableFile(t *testing.T) {
 }
 
 func TestReindex_SkipsExcludedDirs(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
 	scope := NewScope([]string{root}, []string{"vendor", "internal/generated"})
 	registry.Index(t.Context(), scope)
@@ -281,7 +284,7 @@ func TestReindex_SkipsExcludedDirs(t *testing.T) {
 }
 
 func TestReindex_DoesNotExcludeSimilarPrefix(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
 	scope := NewScope([]string{root}, []string{"vendor"})
 	registry.Index(t.Context(), scope)
@@ -295,7 +298,7 @@ func TestReindex_DoesNotExcludeSimilarPrefix(t *testing.T) {
 
 func TestReindex_SkipsUnsupportedExtension(t *testing.T) {
 	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	scope := NewScope(nil, nil)
 
 	for _, name := range []string{"schema.json", "schema.txt", "schema"} {
@@ -307,7 +310,7 @@ func TestReindex_SkipsUnsupportedExtension(t *testing.T) {
 }
 
 func TestReindexFile_EmptyIndex(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	path := filepath.Join(root, "test.yaml")
 	if err := os.WriteFile(path, []byte("Foo:\n  type: object\n"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
@@ -322,7 +325,7 @@ func TestReindexFile_EmptyIndex(t *testing.T) {
 }
 
 func TestReindexFile_EmptyIndex_UnparsableFile(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	path := filepath.Join(root, "test.yaml")
 	if err := os.WriteFile(path, []byte("Foo:\ntype\n"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
@@ -337,7 +340,7 @@ func TestReindexFile_EmptyIndex_UnparsableFile(t *testing.T) {
 }
 
 func TestReindexFile_PrefilledIndex(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	path := filepath.Join(root, "components.yaml")
 	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
 		t.Fatalf("write %s: %v", path, err)
@@ -363,8 +366,32 @@ func TestReindexFile_PrefilledIndex(t *testing.T) {
 	}
 }
 
+func TestReindexFile_PrefilledIndex_FileWasRemoved(t *testing.T) {
+	root := fileutil.CanonicalDir(t.TempDir())
+	path := filepath.Join(root, "components.yaml")
+	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+	registry.Index(t.Context(), scope)
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove %s: %v", path, err)
+	}
+	registry.ReindexFile(t.Context(), scope, path)
+
+	if containsType(path+"#/First", registry.Schemas()) {
+		t.Errorf("%v contains rewritten 'First'", registry.Schemas())
+	}
+}
+
 func TestReindexFile_SkipsExcludedDirs(t *testing.T) {
-	root := t.TempDir()
+	root := fileutil.CanonicalDir(t.TempDir())
 	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
 	scope := NewScope([]string{root}, []string{"vendor", "internal/generated"})
 
@@ -397,7 +424,7 @@ func TestReindexFile_SkipsExcludedDirs(t *testing.T) {
 
 func TestReindexFile_SkipsUnreadableFile(t *testing.T) {
 	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
-	path := filepath.Join(t.TempDir(), "missing.yaml")
+	path := filepath.Join(fileutil.CanonicalDir(t.TempDir()), "missing.yaml")
 
 	registry.ReindexFile(t.Context(), NewScope(nil, nil), path)
 
@@ -406,9 +433,76 @@ func TestReindexFile_SkipsUnreadableFile(t *testing.T) {
 	}
 }
 
+func TestReindex_ReplacesFileOpenedViaSymlinkedRoot(t *testing.T) {
+	root := fileutil.CanonicalDir(t.TempDir())
+	path := filepath.Join(root, "components.yaml")
+	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	alias := filepath.Join(fileutil.CanonicalDir(t.TempDir()), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlinks are not supported: %v", err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+	registry.Index(t.Context(), scope)
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	registry.Reindex(
+		t.Context(),
+		scope,
+		filepath.Join(alias, "components.yaml"),
+		"Foo:\n  type: object\n",
+	)
+
+	schemas := registry.Schemas()
+	if len(schemas) != 1 {
+		t.Fatalf("expected 1 schema after reindex via symlink, got %v", schemas)
+	}
+	if !containsType(path+"#/Foo", schemas) {
+		t.Errorf("%v must contain 'Foo'", schemas)
+	}
+	if containsType(path+"#/First", schemas) {
+		t.Errorf("%v must not contain rewritten 'First'", schemas)
+	}
+}
+
+func TestReindexFile_RemovesFileOpenedViaSymlinkedRoot(t *testing.T) {
+	root := fileutil.CanonicalDir(t.TempDir())
+	path := filepath.Join(root, "components.yaml")
+	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	alias := filepath.Join(fileutil.CanonicalDir(t.TempDir()), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlinks are not supported: %v", err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+	registry.Index(t.Context(), scope)
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("remove %s: %v", path, err)
+	}
+	registry.ReindexFile(t.Context(), scope, filepath.Join(alias, "components.yaml"))
+
+	if containsType(path+"#/First", registry.Schemas()) {
+		t.Errorf("%v must not contain 'First' after the file was removed", registry.Schemas())
+	}
+}
+
 func containsTestdataType(typeName string, schemas []Schema) bool {
 	fullPath, _ := filepath.Abs(filepath.Join("./testdata/", typeName))
-	return containsType(fullPath, schemas)
+	return containsType(fileutil.CanonicalPath(fullPath), schemas)
 }
 
 func containsType(typeName string, schemas []Schema) bool {

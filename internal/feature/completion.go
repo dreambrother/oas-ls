@@ -24,6 +24,7 @@ func Completion(
 		log.WarnContext(ctx, "can't resolve document path", "error", err)
 		return &lsp.CompletionList{}
 	}
+	basePath = file.CanonicalPath(basePath)
 	items := make([]lsp.CompletionItem, 0, len(schemas))
 
 	for _, schema := range schemas {

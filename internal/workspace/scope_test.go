@@ -1,9 +1,12 @@
 package workspace
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	fileutil "github.com/dreambrother/oas-ls/internal/file"
 )
 
 func TestScope_Indexable(t *testing.T) {
@@ -30,6 +33,26 @@ func TestScope_Indexable(t *testing.T) {
 				t.Errorf("Indexable(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestScope_Indexable_SymlinkedRoot(t *testing.T) {
+	realRoot := fileutil.CanonicalDir(t.TempDir())
+	alias := filepath.Join(fileutil.CanonicalDir(t.TempDir()), "alias")
+	if err := os.Symlink(realRoot, alias); err != nil {
+		t.Skipf("symlinks are not supported: %v", err)
+	}
+
+	scope := NewScope([]string{alias}, []string{"vendor"})
+	if got := scope.Roots(); len(got) != 1 || got[0] != realRoot {
+		t.Fatalf("Roots() = %v, want [%q]", got, realRoot)
+	}
+
+	if scope.Indexable(filepath.Join(alias, "vendor", "schema.yaml")) {
+		t.Error("file inside vendor must not be indexable when opened via a symlinked root")
+	}
+	if !scope.Indexable(filepath.Join(alias, "schema.yaml")) {
+		t.Error("file outside excluded dirs must be indexable when opened via a symlinked root")
 	}
 }
 

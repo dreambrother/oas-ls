@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/dreambrother/oas-ls/internal/file"
 )
 
 // Scope describes which files belong to the workspace index: the workspace
@@ -18,15 +20,20 @@ type Scope struct {
 func NewScope(roots []string, excludeDirs []string) Scope {
 	cleaned, _ := CleanExcludeDirs(excludeDirs)
 
-	excludedAbs := make([]string, 0, len(roots)*len(cleaned))
+	canonicalRoots := make([]string, 0, len(roots))
 	for _, root := range roots {
+		canonicalRoots = append(canonicalRoots, file.CanonicalDir(root))
+	}
+
+	excludedAbs := make([]string, 0, len(canonicalRoots)*len(cleaned))
+	for _, root := range canonicalRoots {
 		for _, dir := range cleaned {
-			excludedAbs = append(excludedAbs, filepath.Join(root, dir))
+			excludedAbs = append(excludedAbs, file.CanonicalDir(filepath.Join(root, dir)))
 		}
 	}
 
 	return Scope{
-		roots:       slices.Clone(roots),
+		roots:       canonicalRoots,
 		excludeDirs: cleaned,
 		excludedAbs: excludedAbs,
 	}
@@ -49,8 +56,10 @@ func (s Scope) Indexable(path string) bool {
 	if !shouldIndex(path) {
 		return false
 	}
+
+	canonical := file.CanonicalPath(path)
 	for _, dir := range s.excludedAbs {
-		if isUnder(path, dir) {
+		if isUnder(canonical, dir) {
 			return false
 		}
 	}
