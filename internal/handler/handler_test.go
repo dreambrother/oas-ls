@@ -14,10 +14,12 @@ import (
 type FakeSchemaRegistry struct {
 	schemas    []workspace.Schema
 	IndexScope workspace.Scope
+	indexed    bool
 }
 
-func (reg *FakeSchemaRegistry) Index(_ context.Context, scope workspace.Scope) {
+func (reg *FakeSchemaRegistry) IndexAsync(_ context.Context, scope workspace.Scope) {
 	reg.IndexScope = scope
+	reg.indexed = true
 }
 
 func (reg *FakeSchemaRegistry) Schemas() []workspace.Schema {
@@ -46,9 +48,15 @@ func newTestServer(t *testing.T, opts ...servertest.Option) *servertest.Harness 
 }
 
 func newTestServerWithRegistry(t *testing.T, registry SchemaRegistry, opts ...servertest.Option) *servertest.Harness {
-	return servertest.New(
-		t,
-		NewHandler(testutil.NewLogger(t), registry, document.NewStore(), &ImmediateDebouncer{}),
-		opts...,
-	)
+	t.Helper()
+
+	h := NewHandler(testutil.NewLogger(t), registry, document.NewStore(), &ImmediateDebouncer{})
+	harness := servertest.New(t, h, opts...)
+
+	// servertest has no API for custom notification handlers; in production
+	// the initialized notification is registered in main. Call the same method
+	// directly to exercise the post-initialize path.
+	h.Initialized(t.Context())
+
+	return harness
 }

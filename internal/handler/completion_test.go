@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
@@ -67,7 +68,7 @@ func newCompletionTestServer(t *testing.T) *servertest.Harness {
 	t.Helper()
 	log := testutil.NewLogger(t)
 	registry := workspace.NewRegistry(log, workspace.NewFS(log))
-	return newTestServerWithRegistry(
+	h := newTestServerWithRegistry(
 		t,
 		registry,
 		servertest.WithInitializeParams(&lsp.InitializeParams{
@@ -76,6 +77,23 @@ func newCompletionTestServer(t *testing.T) *servertest.Harness {
 			},
 		}),
 	)
+
+	// Indexing is asynchronous now. Wait for the initial scan so that later
+	// didOpen calls cannot be overwritten by a still-running scan.
+	waitForWorkspaceIndex(t, registry)
+	return h
+}
+
+func waitForWorkspaceIndex(t *testing.T, registry *workspace.Registry) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for len(registry.Schemas()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for the workspace index")
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func completionItems(t *testing.T, h *servertest.Harness, uri lsp.DocumentURI, line, char int) []lsp.CompletionItem {

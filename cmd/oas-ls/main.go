@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log"
 	"log/slog"
 	"os"
@@ -16,10 +17,15 @@ func main() {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel()}))
 	schemaRegistry := workspace.NewRegistry(logger, workspace.NewFS(logger))
+	h := handler.NewHandler(logger, schemaRegistry, document.NewStore(), handler.NewTimerDebouncer())
 	srv := server.NewServer(
-		handler.NewHandler(logger, schemaRegistry, document.NewStore(), handler.NewTimerDebouncer()),
+		h,
 		server.WithLogger(logger),
 	)
+	srv.HandleNotification("initialized", func(ctx context.Context, params json.RawMessage) error {
+		h.Initialized(ctx)
+		return nil
+	})
 	if err := srv.Run(ctx, server.RunStdio()); err != nil {
 		log.Fatal(err)
 	}

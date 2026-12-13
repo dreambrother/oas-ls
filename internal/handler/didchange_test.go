@@ -20,7 +20,7 @@ type recordingRegistry struct {
 	reindexedFiles map[string]bool
 }
 
-func (reg *recordingRegistry) Index(context.Context, workspace.Scope) {}
+func (reg *recordingRegistry) IndexAsync(context.Context, workspace.Scope) {}
 
 func (reg *recordingRegistry) Schemas() []workspace.Schema { return nil }
 

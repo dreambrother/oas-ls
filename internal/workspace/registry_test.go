@@ -1,12 +1,16 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -170,6 +174,113 @@ func TestIndex_StopsOnCancelledContext(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("Index() did not return after the context was cancelled")
+	}
+}
+
+// blockingFileSource blocks IndexableFiles until release is closed.
+type blockingFileSource struct {
+	testutil.FakeFileSource
+	release <-chan struct{}
+}
+
+func (s *blockingFileSource) IndexableFiles(ctx context.Context, roots, excludeDirs []string) []string {
+	select {
+	case <-s.release:
+	case <-ctx.Done():
+		return nil
+	}
+	return s.FakeFileSource.IndexableFiles(ctx, roots, excludeDirs)
+}
+
+func TestIndexAsync_DoesNotBlockAndIndexesInBackground(t *testing.T) {
+	release := make(chan struct{})
+	source := &blockingFileSource{
+			SchemasByFiles: map[string][]string{
+				"/virtual/components.yaml": {"First", "Second"},
+			},
+		release: release,
+	}
+	registry := NewRegistry(testutil.NewLogger(t), source)
+
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		registry.IndexAsync(t.Context(), NewScope(nil, nil))
+	}()
+
+	select {
+	case <-returned:
+	case <-time.After(5 * time.Second):
+		t.Fatal("IndexAsync() blocked on the workspace scan")
+	}
+
+	// The scan is still blocked, so nothing has been committed yet.
+	if schemas := registry.Schemas(); len(schemas) != 0 {
+		t.Fatalf("schemas = %v while the scan is blocked, want none", schemas)
+	}
+
+	close(release)
+
+	eventually(t, func() bool {
+		return containsType("/virtual/components.yaml#/First", registry.Schemas()) &&
+			containsType("/virtual/components.yaml#/Second", registry.Schemas())
+	})
+}
+
+// panickingFileSource fails the scan in a place that is not protected by the
+// normal error handling, so IndexAsync must contain it.
+type panickingFileSource struct{}
+
+func (panickingFileSource) IndexableFiles(context.Context, []string, []string) []string {
+	panic("boom")
+}
+
+func (panickingFileSource) ReadFile(string) ([]byte, error) {
+	return nil, os.ErrNotExist
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestIndexAsync_RecoversPanic(t *testing.T) {
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	registry := NewRegistry(log, panickingFileSource{})
+
+	registry.IndexAsync(t.Context(), NewScope(nil, nil))
+
+	eventually(t, func() bool {
+		return strings.Contains(logs.String(), "panic during workspace indexing")
+	})
+
+	if schemas := registry.Schemas(); len(schemas) != 0 {
+		t.Fatalf("schemas = %v after a panic, want none", schemas)
+	}
+}
+
+func eventually(t *testing.T, cond func() bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("condition was not met before the timeout")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

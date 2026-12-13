@@ -60,6 +60,18 @@ func (reg *Registry) Schemas() []Schema {
 	return res
 }
 
+func (reg *Registry) IndexAsync(ctx context.Context, scope Scope) {
+	// TODO dirty map for buffers changes
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				reg.log.ErrorContext(ctx, "panic during workspace indexing", "panic", r)
+			}
+		}()
+		reg.Index(ctx, scope)
+	}()
+}
+
 // Index builds the schema index for the given scope. It is best effort:
 // unreadable folders and files are logged and skipped.
 func (reg *Registry) Index(ctx context.Context, scope Scope) {

@@ -13,12 +13,13 @@ import (
 	"github.com/dreambrother/oas-ls/internal/workspace"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
+	"github.com/owenrumney/go-lsp/server"
 )
 
 const reindexDelay = time.Second * 2
 
 type SchemaRegistry interface {
-	Index(context.Context, workspace.Scope)
+	IndexAsync(context.Context, workspace.Scope)
 	Reindex(context.Context, workspace.Scope, string, string)
 	ReindexFile(context.Context, workspace.Scope, string)
 	Schemas() []workspace.Schema
@@ -36,6 +37,9 @@ type Handler struct {
 	schemaRegistry SchemaRegistry
 	debouncer      Debouncer
 	scope          workspace.Scope
+	client         *server.Client
+	clientCaps     lsp.ClientCapabilities
+	clientInfo     *lsp.ClientInfo
 }
 
 func NewHandler(
@@ -58,13 +62,18 @@ func (h *Handler) Initialize(ctx context.Context, params *lsp.InitializeParams) 
 	roots := workspaceRoots(ctx, h.log, params)
 	opts := h.parseOptions(ctx, params)
 	h.scope = workspace.NewScope(roots, opts.ExcludeDirs)
-	// TODO async
-	h.schemaRegistry.Index(ctx, h.scope)
+	h.clientCaps = params.Capabilities
+	h.clientInfo = params.ClientInfo
 
 	return &lsp.InitializeResult{
 		Capabilities: lsp.ServerCapabilities{PositionEncoding: &encoding},
 		ServerInfo:   &lsp.ServerInfo{Name: "oas-ls", Version: "0.1.0"},
 	}, nil
+}
+
+// Invoked by go-lsp
+func (h *Handler) SetClient(c *server.Client) {
+	h.client = c
 }
 
 func workspaceRoots(ctx context.Context, log *slog.Logger, params *lsp.InitializeParams) []string {
@@ -110,6 +119,51 @@ func (h *Handler) parseOptions(ctx context.Context, params *lsp.InitializeParams
 		h.log.WarnContext(ctx, "skip exclude dir that is not inside a workspace folder", "dir", d)
 	}
 	return opts
+}
+
+func (h *Handler) Initialized(ctx context.Context) {
+	if caps, err := json.Marshal(h.clientCaps); err != nil {
+		h.log.WarnContext(ctx, "can't marshal client capabilities", "error", err)
+	} else {
+		h.log.DebugContext(ctx, "client capabilities", "capabilities", string(caps))
+	}
+
+	supportWatchFiles := h.supportsDynamicWatchedFiles()
+	var clientName string
+	var clientVersion string
+	if h.clientInfo != nil {
+		clientName = h.clientInfo.Name
+		clientVersion = h.clientInfo.Version
+	}
+	h.log.InfoContext(ctx,
+		"client connected",
+		"name", clientName,
+		"version", clientVersion,
+		"dynamicWatchedFiles", supportWatchFiles,
+	)
+
+	if supportWatchFiles {
+		if err := h.registerWatchers(ctx); err != nil {
+			h.log.WarnContext(ctx, "can't register watchers", "error", err)
+		}
+	} else {
+		h.log.WarnContext(ctx, "client does not support dynamic watched-file registration; index may go stale")
+	}
+
+	h.schemaRegistry.IndexAsync(ctx, h.scope)
+}
+
+func (h *Handler) supportsDynamicWatchedFiles() bool {
+	ws := h.clientCaps.Workspace
+	return ws != nil &&
+		ws.DidChangeWatchedFiles != nil &&
+		ws.DidChangeWatchedFiles.DynamicRegistration != nil &&
+		*ws.DidChangeWatchedFiles.DynamicRegistration
+}
+
+func (h *Handler) registerWatchers(ctx context.Context) error {
+	// TODO
+	return nil
 }
 
 func (h *Handler) DidOpen(ctx context.Context, params *lsp.DidOpenTextDocumentParams) error {

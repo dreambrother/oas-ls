@@ -7,6 +7,7 @@ import (
 
 	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
+	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
 	"github.com/owenrumney/go-lsp/servertest"
 )
@@ -77,6 +78,71 @@ func TestInitialize_MalformedOptions(t *testing.T) {
 
 	if excludes := fake.IndexScope.ExcludeDirs(); len(excludes) != 0 {
 		t.Fatal("expected no exclude dirs but was", excludes)
+	}
+}
+
+// Indexing must start on initialized, not on initialize: the client may not be
+// ready to receive logs or send document notifications before that.
+func TestInitialize_DoesNotIndex(t *testing.T) {
+	fake := &FakeSchemaRegistry{}
+	h := NewHandler(testutil.NewLogger(t), fake, document.NewStore(), &ImmediateDebouncer{})
+
+	if _, err := h.Initialize(t.Context(), &lsp.InitializeParams{}); err != nil {
+		t.Fatalf("Initialize: %v", err)
+	}
+
+	if fake.indexed {
+		t.Fatal("Initialize must not start indexing; waiting for initialized")
+	}
+}
+
+func TestSupportsDynamicWatchedFiles(t *testing.T) {
+	yes, no := true, false
+	dynamic := func(v *bool) *lsp.DynamicRegistrationCapability {
+		return &lsp.DynamicRegistrationCapability{DynamicRegistration: v}
+	}
+
+	tests := []struct {
+		name string
+		caps lsp.ClientCapabilities
+		want bool
+	}{
+		{
+			name: "no workspace capabilities",
+			caps: lsp.ClientCapabilities{},
+		},
+		{
+			name: "no watched files capabilities",
+			caps: lsp.ClientCapabilities{Workspace: &lsp.WorkspaceClientCapabilities{}},
+		},
+		{
+			name: "dynamic registration not set",
+			caps: lsp.ClientCapabilities{Workspace: &lsp.WorkspaceClientCapabilities{
+				DidChangeWatchedFiles: dynamic(nil),
+			}},
+		},
+		{
+			name: "dynamic registration disabled",
+			caps: lsp.ClientCapabilities{Workspace: &lsp.WorkspaceClientCapabilities{
+				DidChangeWatchedFiles: dynamic(&no),
+			}},
+		},
+		{
+			name: "dynamic registration enabled",
+			caps: lsp.ClientCapabilities{Workspace: &lsp.WorkspaceClientCapabilities{
+				DidChangeWatchedFiles: dynamic(&yes),
+			}},
+			want: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &Handler{clientCaps: tt.caps}
+			if got := h.supportsDynamicWatchedFiles(); got != tt.want {
+				t.Fatalf("supportsDynamicWatchedFiles() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 

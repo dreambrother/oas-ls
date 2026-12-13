@@ -105,10 +105,6 @@ fragments (e.g. `%7B` for `{`) are not decoded before pointer resolution.
 
 ### Completions
 
-- **Workspace index is built once.** Schemas are collected at `initialize` by
-scanning `*.yaml`/`*.yml` under the workspace folders, skipping VCS metadata
-and any `initializationOptions.excludeDirs`. Unsaved buffers and edits made
-afterwards are not picked up until the server restarts.
 - **No context awareness.** All indexed schemas are offered anywhere in a YAML
 document, not only inside a `$ref` value.
 - **Insertion relies on the editor's word range.** The server does not send
