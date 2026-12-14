@@ -43,9 +43,7 @@ func TestDidOpen_ReindexesBuffer(t *testing.T) {
 		t.Fatalf("DidOpen: %v", err)
 	}
 
-	registry.mu.Lock()
-	got, ok := registry.reindexed["/tmp/schema.yaml"]
-	registry.mu.Unlock()
+	got, ok := registry.reindexedText("/tmp/schema.yaml")
 	if !ok {
 		t.Fatal("Reindex was not called for /tmp/schema.yaml")
 	}
@@ -81,10 +79,8 @@ func TestDidOpen_NonFileURI(t *testing.T) {
 	if _, ok := store.Text(uri); !ok {
 		t.Fatal("document must stay open even when the URI is not a file URI")
 	}
-	registry.mu.Lock()
-	defer registry.mu.Unlock()
-	if len(registry.reindexed) != 0 {
-		t.Fatalf("Reindex must not be called for a non-file URI, got %v", registry.reindexed)
+	if reindexed := registry.reindexedTexts(); len(reindexed) != 0 {
+		t.Fatalf("Reindex must not be called for a non-file URI, got %v", reindexed)
 	}
 }
 

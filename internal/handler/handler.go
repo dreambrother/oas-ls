@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"path/filepath"
 	"time"
 
 	"github.com/dreambrother/oas-ls/internal/feature"
@@ -17,11 +18,13 @@ import (
 )
 
 const reindexDelay = time.Second * 2
+const watchedFilesRegisterId = "oas-ls-watched-files"
 
 type SchemaRegistry interface {
 	IndexAsync(context.Context, workspace.Scope)
 	Reindex(context.Context, workspace.Scope, string, string)
 	ReindexFile(context.Context, workspace.Scope, string)
+	Remove(context.Context, string)
 	Schemas() []workspace.Schema
 }
 
@@ -128,7 +131,11 @@ func (h *Handler) Initialized(ctx context.Context) {
 		h.log.DebugContext(ctx, "client capabilities", "capabilities", string(caps))
 	}
 
-	supportWatchFiles := h.supportsDynamicWatchedFiles()
+	if h.client == nil {
+		h.log.ErrorContext(ctx, "client wasn't set")
+	}
+
+	supportWatchFiles := h.client != nil && h.supportsDynamicWatchedFiles()
 	var clientName string
 	var clientVersion string
 	if h.clientInfo != nil {
@@ -162,8 +169,34 @@ func (h *Handler) supportsDynamicWatchedFiles() bool {
 }
 
 func (h *Handler) registerWatchers(ctx context.Context) error {
-	// TODO
-	return nil
+	if len(h.scope.Roots()) == 0 {
+		return nil
+	}
+
+	kind := lsp.WatchCreate | lsp.WatchChange | lsp.WatchDelete
+	watchers := make([]lsp.FileSystemWatcher, 0, len(h.scope.Roots()))
+	for _, root := range h.scope.Roots() {
+		watchers = append(watchers, lsp.FileSystemWatcher{
+			GlobPattern: filepath.ToSlash(filepath.Join(root, "**/*.{yaml,yml,YAML,YML}")),
+			Kind:        &kind,
+		})
+	}
+
+	opts, err := json.Marshal(lsp.DidChangeWatchedFilesRegistrationOptions{Watchers: watchers})
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	return h.client.RegisterCapability(ctx, &lsp.RegistrationParams{
+		Registrations: []lsp.Registration{{
+			ID:              watchedFilesRegisterId,
+			Method:          "workspace/didChangeWatchedFiles",
+			RegisterOptions: opts,
+		}},
+	})
 }
 
 func (h *Handler) DidOpen(ctx context.Context, params *lsp.DidOpenTextDocumentParams) error {
@@ -239,4 +272,26 @@ func (h *Handler) DefinitionLinks(ctx context.Context, params *lsp.DefinitionPar
 func (h *Handler) Completion(ctx context.Context, params *lsp.CompletionParams) (*lsp.CompletionList, error) {
 	log := h.log.With("operation", "completion")
 	return feature.Completion(ctx, log, params.TextDocument.URI, h.schemaRegistry.Schemas()), nil
+}
+
+func (h *Handler) DidChangeWatchedFiles(ctx context.Context, params *lsp.DidChangeWatchedFilesParams) error {
+	for _, c := range params.Changes {
+		path, err := file.ToPath(c.URI)
+		if err != nil {
+			h.log.ErrorContext(ctx, "Can't parse file path", "doc", c.URI, "error", err)
+			continue
+		}
+
+		// opened doc changes are indexed in DidChange
+		if _, ok := h.documents.Get(c.URI); ok {
+			continue
+		}
+
+		if c.Type == lsp.FileDeleted {
+			h.schemaRegistry.Remove(ctx, path)
+		} else {
+			h.schemaRegistry.ReindexFile(ctx, h.scope, path)
+		}
+	}
+	return nil
 }

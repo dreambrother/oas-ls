@@ -97,10 +97,8 @@ func TestDidClose_ReindexesFileFromDisk(t *testing.T) {
 		t.Fatalf("DidClose: %v", err)
 	}
 
-	registry.mu.Lock()
-	reindexedFromDisk := registry.reindexedFiles["/tmp/schema.yaml"]
-	reindexedFromBuffer := len(registry.reindexed) != 0
-	registry.mu.Unlock()
+	reindexedFromDisk := registry.reindexedFromDisk("/tmp/schema.yaml")
+	reindexedFromBuffer := len(registry.reindexedTexts()) != 0
 
 	if !reindexedFromDisk {
 		t.Fatal("ReindexFile was not called for /tmp/schema.yaml")
@@ -127,11 +125,8 @@ func TestDidClose_NonFileURI(t *testing.T) {
 		t.Fatal("document must stay closed even for a non-file URI")
 	}
 
-	registry.mu.Lock()
-	reindexedFiles := len(registry.reindexedFiles)
-	registry.mu.Unlock()
-	if reindexedFiles != 0 {
-		t.Fatalf("ReindexFile must not be called for a non-file URI, got %d call(s)", reindexedFiles)
+	if n := registry.diskReindexCount(); n != 0 {
+		t.Fatalf("ReindexFile must not be called for a non-file URI, got %d call(s)", n)
 	}
 
 	if got := debouncer.canceledKeys(); len(got) != 1 || got[0] != string(uri) {

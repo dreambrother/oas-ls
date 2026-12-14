@@ -8,10 +8,6 @@ A language server (LSP) for OpenAPI specs, written in Go.
 
 Only **YAML** specs are supported so far (`.yaml`, `.yml`).
 
-**JSON specs are not supported yet.** The server parses documents with a YAML
-parser and detects `$ref` in a line-based way, which does not handle JSON
-reliably. Associate only YAML files with `oas-ls` in your editor.
-
 ## Features
 
 - [x] **Go to definition** for `$ref`

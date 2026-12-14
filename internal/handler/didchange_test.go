@@ -7,40 +7,9 @@ import (
 	"time"
 
 	"github.com/dreambrother/oas-ls/internal/testutil"
-	"github.com/dreambrother/oas-ls/internal/workspace"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
 )
-
-// recordingRegistry remembers the text of the last Reindex call per file and
-// which files were reindexed from disk via ReindexFile.
-type recordingRegistry struct {
-	mu             sync.Mutex
-	reindexed      map[string]string
-	reindexedFiles map[string]bool
-}
-
-func (reg *recordingRegistry) IndexAsync(context.Context, workspace.Scope) {}
-
-func (reg *recordingRegistry) Schemas() []workspace.Schema { return nil }
-
-func (reg *recordingRegistry) Reindex(_ context.Context, _ workspace.Scope, path string, text string) {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if reg.reindexed == nil {
-		reg.reindexed = make(map[string]string)
-	}
-	reg.reindexed[path] = text
-}
-
-func (reg *recordingRegistry) ReindexFile(_ context.Context, _ workspace.Scope, path string) {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	if reg.reindexedFiles == nil {
-		reg.reindexedFiles = make(map[string]bool)
-	}
-	reg.reindexedFiles[path] = true
-}
 
 // firstCallDebouncer keeps only the first callback per key, so a handler that
 // captures the document text at schedule time is caught reindexing stale
@@ -106,9 +75,7 @@ func TestDidChange_ReindexesLatestText(t *testing.T) {
 	// the handler must reindex the current document text.
 	debouncer.fire()
 
-	registry.mu.Lock()
-	got, ok := registry.reindexed["/tmp/schema.yaml"]
-	registry.mu.Unlock()
+	got, ok := registry.reindexedText("/tmp/schema.yaml")
 	if !ok {
 		t.Fatal("Reindex was not called for /tmp/schema.yaml")
 	}

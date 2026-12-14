@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"maps"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,6 +34,8 @@ func (ref *FakeSchemaRegistry) Reindex(_ context.Context, _ workspace.Scope, _ s
 func (ref *FakeSchemaRegistry) ReindexFile(_ context.Context, _ workspace.Scope, _ string) {
 }
 
+func (ref *FakeSchemaRegistry) Remove(_ context.Context, _ string) {}
+
 type ImmediateDebouncer struct {
 }
 
@@ -59,4 +63,81 @@ func newTestServerWithRegistry(t *testing.T, registry SchemaRegistry, opts ...se
 	h.Initialized(t.Context())
 
 	return harness
+}
+
+// recordingRegistry remembers the text of the last Reindex call per file and
+// which files were reindexed from disk via ReindexFile.
+type recordingRegistry struct {
+	mu             sync.Mutex
+	reindexed      map[string]string
+	reindexedFiles map[string]bool
+	removedFiles   map[string]bool
+}
+
+func (reg *recordingRegistry) IndexAsync(context.Context, workspace.Scope) {}
+
+func (reg *recordingRegistry) Schemas() []workspace.Schema { return nil }
+
+func (reg *recordingRegistry) Reindex(_ context.Context, _ workspace.Scope, path string, text string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.reindexed == nil {
+		reg.reindexed = make(map[string]string)
+	}
+	reg.reindexed[path] = text
+}
+
+func (reg *recordingRegistry) ReindexFile(_ context.Context, _ workspace.Scope, path string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.reindexedFiles == nil {
+		reg.reindexedFiles = make(map[string]bool)
+	}
+	reg.reindexedFiles[path] = true
+}
+
+func (reg *recordingRegistry) Remove(_ context.Context, path string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	if reg.removedFiles == nil {
+		reg.removedFiles = make(map[string]bool)
+	}
+	reg.removedFiles[path] = true
+}
+
+// reindexedText returns the text last recorded for path by Reindex.
+func (reg *recordingRegistry) reindexedText(path string) (string, bool) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	text, ok := reg.reindexed[path]
+	return text, ok
+}
+
+// reindexedTexts returns a copy of all texts recorded by Reindex.
+func (reg *recordingRegistry) reindexedTexts() map[string]string {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	out := make(map[string]string, len(reg.reindexed))
+	maps.Copy(out, reg.reindexed)
+	return out
+}
+
+// reindexedFromDisk reports whether ReindexFile was called for path.
+func (reg *recordingRegistry) reindexedFromDisk(path string) bool {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	return reg.reindexedFiles[path]
+}
+
+// diskReindexCount returns the number of files passed to ReindexFile.
+func (reg *recordingRegistry) diskReindexCount() int {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	return len(reg.reindexedFiles)
+}
+
+func (reg *recordingRegistry) removed(path string) bool {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	return reg.removedFiles[path]
 }

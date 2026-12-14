@@ -660,3 +660,62 @@ func TestIsSchema(t *testing.T) {
 		})
 	}
 }
+
+func TestRemove(t *testing.T) {
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{
+		testutil.LoadTestDir(t, "ws1"),
+		testutil.LoadTestDir(t, "ws2"),
+	}, nil)
+	registry.Index(t.Context(), scope)
+
+	if !containsTestdataType("ws1/components.yaml#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	registry.Remove(
+		t.Context(),
+		filepath.Join(testutil.LoadTestDir(t, "ws1"), "components.yaml"),
+	)
+
+	schemas := registry.Schemas()
+	if containsTestdataType("ws1/components.yaml#/First", schemas) {
+		t.Errorf("%v contains removed 'First'", schemas)
+	}
+	// schemas from the other files must survive
+	if !containsTestdataType("ws2/internal/search.yaml#/components/schemas/SearchRequest", schemas) {
+		t.Errorf("%v must still contain 'SearchRequest'", schemas)
+	}
+
+	// removing a path that was never indexed must be a no-op
+	registry.Remove(t.Context(), filepath.Join(fileutil.CanonicalDir(t.TempDir()), "missing.yaml"))
+	if got := registry.Schemas(); len(got) != len(schemas) {
+		t.Errorf("removing an unknown path changed schemas: %v", got)
+	}
+}
+
+func TestRemove_RemovesFileOpenedViaSymlinkedRoot(t *testing.T) {
+	root := fileutil.CanonicalDir(t.TempDir())
+	path := filepath.Join(root, "components.yaml")
+	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	alias := filepath.Join(fileutil.CanonicalDir(t.TempDir()), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Skipf("symlinks are not supported: %v", err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+	registry.Index(t.Context(), scope)
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	registry.Remove(t.Context(), filepath.Join(alias, "components.yaml"))
+
+	if containsType(path+"#/First", registry.Schemas()) {
+		t.Errorf("%v must not contain 'First' after remove", registry.Schemas())
+	}
+}

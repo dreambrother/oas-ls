@@ -284,3 +284,14 @@ func componentSchemas(key *yaml.Node, value *yaml.Node) ([]*yaml.Node, bool) {
 	}
 	return nil, false
 }
+
+func (reg *Registry) Remove(ctx context.Context, path string) {
+	path = file.CanonicalPath(path)
+	log := reg.log.With("operation", "remove file from index", "file", path)
+
+	log.DebugContext(ctx, "start")
+	reg.mu.Lock()
+	delete(reg.schemasByFile, path)
+	reg.mu.Unlock()
+	log.DebugContext(ctx, "finish")
+}
