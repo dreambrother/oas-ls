@@ -96,7 +96,7 @@ func TestIndex_ManyFiles(t *testing.T) {
 	registry.Index(t.Context(), NewScope(nil, nil))
 	for file, schemas := range schemasByFiles {
 		for _, typ := range schemas {
-			if s, ok := getSchema(file+"#/"+typ, registry.Schemas()); !ok || typ != s.Name {
+			if s, ok := getSchema(fileutil.CanonicalPath(file)+"#/"+typ, registry.Schemas()); !ok || typ != s.Name {
 				t.Errorf("type %s in file %s not found", typ, file)
 			}
 		}
@@ -195,9 +195,9 @@ func (s *blockingFileSource) IndexableFiles(ctx context.Context, roots, excludeD
 func TestIndexAsync_DoesNotBlockAndIndexesInBackground(t *testing.T) {
 	release := make(chan struct{})
 	source := &blockingFileSource{
-			SchemasByFiles: map[string][]string{
-				"/virtual/components.yaml": {"First", "Second"},
-			},
+		SchemasByFiles: map[string][]string{
+			"/virtual/components.yaml": {"First", "Second"},
+		},
 		release: release,
 	}
 	registry := NewRegistry(testutil.NewLogger(t), source)
@@ -221,9 +221,10 @@ func TestIndexAsync_DoesNotBlockAndIndexesInBackground(t *testing.T) {
 
 	close(release)
 
+	wantFile := fileutil.CanonicalPath("/virtual/components.yaml")
 	eventually(t, func() bool {
-		return containsType("/virtual/components.yaml#/First", registry.Schemas()) &&
-			containsType("/virtual/components.yaml#/Second", registry.Schemas())
+		return containsType(wantFile+"#/First", registry.Schemas()) &&
+			containsType(wantFile+"#/Second", registry.Schemas())
 	})
 }
 
@@ -371,6 +372,32 @@ func TestReindex_PrefilledIndex_UnparsableFile(t *testing.T) {
 	}
 }
 
+// A file that fails to parse temporarily (for example, mid-edit or during a
+// non-atomic write) keeps its last valid schemas instead of dropping them.
+func TestReindexFile_PrefilledIndex_UnparsableFile(t *testing.T) {
+	root := fileutil.CanonicalDir(t.TempDir())
+	path := filepath.Join(root, "components.yaml")
+	if err := os.WriteFile(path, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+	registry.Index(t.Context(), scope)
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Fatalf("%v must contain 'First'", registry.Schemas())
+	}
+
+	if err := os.WriteFile(path, []byte("Foo:\ntype\n"), 0o644); err != nil {
+		t.Fatalf("rewrite %s: %v", path, err)
+	}
+	registry.ReindexFile(t.Context(), scope, path)
+
+	if !containsType(path+"#/First", registry.Schemas()) {
+		t.Errorf("previous schemas must be kept when the file can't be parsed: %v", registry.Schemas())
+	}
+}
+
 func TestReindex_SkipsExcludedDirs(t *testing.T) {
 	root := fileutil.CanonicalDir(t.TempDir())
 	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
@@ -498,6 +525,57 @@ func TestReindexFile_PrefilledIndex_FileWasRemoved(t *testing.T) {
 
 	if containsType(path+"#/First", registry.Schemas()) {
 		t.Errorf("%v contains rewritten 'First'", registry.Schemas())
+	}
+}
+
+func TestReindex_SkipsFilesOutsideWorkspace(t *testing.T) {
+	root := fileutil.CanonicalDir(t.TempDir())
+	outsideRoot := fileutil.CanonicalDir(t.TempDir())
+	path := filepath.Join(outsideRoot, "schema.yaml")
+	if err := os.WriteFile(path, []byte("DiskOnly:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+
+	registry := NewRegistry(testutil.NewLogger(t), newFS(t))
+	scope := NewScope([]string{root}, nil)
+
+	registry.Reindex(t.Context(), scope, path, "BufferOnly:\n  type: object\n")
+	registry.ReindexFile(t.Context(), scope, path)
+
+	if got := registry.Schemas(); len(got) != 0 {
+		t.Fatalf("files outside workspace roots were indexed: %v", got)
+	}
+}
+
+func TestIndex_CanonicalizesSymlinkedParent(t *testing.T) {
+	base := fileutil.CanonicalDir(t.TempDir())
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatalf("mkdir %s: %v", realDir, err)
+	}
+	canonicalPath := filepath.Join(realDir, "components.yaml")
+	if err := os.WriteFile(canonicalPath, []byte("First:\n  type: object\n"), 0o644); err != nil {
+		t.Fatalf("write %s: %v", canonicalPath, err)
+	}
+
+	alias := filepath.Join(base, "alias")
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Skipf("symlinks are not supported: %v", err)
+	}
+	aliasPath := filepath.Join(alias, "components.yaml")
+
+	source := &testutil.FakeFileSource{SchemasByFiles: map[string][]string{
+		aliasPath: {"First"},
+	}}
+	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry.Index(t.Context(), NewScope([]string{base}, nil))
+
+	schemas := registry.Schemas()
+	if len(schemas) != 1 {
+		t.Fatalf("expected 1 schema, got %v", schemas)
+	}
+	if !containsType(canonicalPath+"#/First", schemas) {
+		t.Errorf("%v must store the schema under the canonical path %q", schemas, canonicalPath)
 	}
 }
 

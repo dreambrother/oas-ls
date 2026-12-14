@@ -17,7 +17,7 @@ func TestDidChangeWatchedFiles_FileCreatedAndChanged(t *testing.T) {
 	ctx := context.Background()
 
 	createdUri := lsp.DocumentURI("file:///tmp/created.yaml")
-	changedUri := lsp.DocumentURI("file:///tmp/chanded.yaml")
+	changedUri := lsp.DocumentURI("file:///tmp/changed.yaml")
 	h.DidChangeWatchedFiles(ctx, &lsp.DidChangeWatchedFilesParams{
 		Changes: []lsp.FileEvent{
 			{
@@ -58,5 +58,84 @@ func TestDidChangeWatchedFiles_FileDeleted(t *testing.T) {
 
 	if !registry.removed("/tmp/removed.yaml") {
 		t.Error("Remove was not called for /tmp/removed.yaml")
+	}
+}
+
+func TestDidChangeWatchedFiles_SkipsOpenDocument(t *testing.T) {
+	store := document.NewStore()
+	uri := lsp.DocumentURI("file:///tmp/open.yaml")
+	openDocument(t, store, uri, "Opened:\n  type: object\n")
+
+	registry := &recordingRegistry{}
+	h := NewHandler(testutil.NewLogger(t), registry, store, &ImmediateDebouncer{})
+	ctx := context.Background()
+
+	for _, typ := range []lsp.FileChangeType{lsp.FileChanged, lsp.FileDeleted} {
+		err := h.DidChangeWatchedFiles(ctx, &lsp.DidChangeWatchedFilesParams{
+			Changes: []lsp.FileEvent{{URI: uri, Type: typ}},
+		})
+		if err != nil {
+			t.Fatalf("DidChangeWatchedFiles(%v): %v", typ, err)
+		}
+	}
+
+	if n := registry.diskReindexCount(); n != 0 {
+		t.Errorf("ReindexFile called %d time(s) for an open document", n)
+	}
+	if registry.removed("/tmp/open.yaml") {
+		t.Error("Remove was called for an open document")
+	}
+	if got := registry.reindexedTexts(); len(got) != 0 {
+		t.Errorf("watcher events must not reindex an open document, got %v", got)
+	}
+}
+
+func TestDidChangeWatchedFiles_ContinuesAfterInvalidURI(t *testing.T) {
+	registry := &recordingRegistry{}
+	h := NewHandler(testutil.NewLogger(t), registry, document.NewStore(), &ImmediateDebouncer{})
+
+	err := h.DidChangeWatchedFiles(context.Background(), &lsp.DidChangeWatchedFilesParams{
+		Changes: []lsp.FileEvent{
+			{URI: lsp.DocumentURI("untitled:Untitled-1"), Type: lsp.FileCreated},
+			{URI: lsp.DocumentURI("file:///tmp/after-invalid.yaml"), Type: lsp.FileCreated},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DidChangeWatchedFiles: %v", err)
+	}
+
+	if !registry.reindexedFromDisk("/tmp/after-invalid.yaml") {
+		t.Error("events after an invalid URI must still be processed")
+	}
+}
+
+// TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer checks the whole path: a
+// watched-files event for an open document must not replace its buffer-based
+// index with on-disk schemas.
+func TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer(t *testing.T) {
+	h := newCompletionTestServer(t)
+	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
+	content := "OnlyInBuffer:\n  type: object\n"
+
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+
+	err := h.DidChangeWatchedFiles(&lsp.DidChangeWatchedFilesParams{
+		Changes: []lsp.FileEvent{
+			{URI: uri, Type: lsp.FileChanged},
+			{URI: uri, Type: lsp.FileDeleted},
+		},
+	})
+	if err != nil {
+		t.Fatalf("didChangeWatchedFiles: %v", err)
+	}
+
+	byLabel := completionByLabel(t, h, uri)
+	if _, ok := byLabel["OnlyInBuffer"]; !ok {
+		t.Error("buffer-only schema is missing after watched-files events")
+	}
+	if _, ok := byLabel["CreateRequest"]; ok {
+		t.Error("on-disk schema replaced the open buffer after watched-files events")
 	}
 }

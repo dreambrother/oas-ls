@@ -177,17 +177,19 @@ func (reg *Registry) collectSchemasFromChunk(
 	log *slog.Logger,
 	toIndex []string,
 ) map[string][]Schema {
-	res := make(map[string][]Schema, 0)
+	res := make(map[string][]Schema, len(toIndex))
 	for _, f := range toIndex {
-		fileSchemas := make([]Schema, 0)
 		schemas, ok := reg.collectSchemasFromFile(ctx, log, f)
 		if !ok {
 			continue
 		}
-		for _, s := range schemas {
-			fileSchemas = append(fileSchemas, s)
+		// Store under the canonical path so that Reindex/ReindexFile/Remove,
+		// which canonicalize their input, address the same key.
+		path := file.CanonicalPath(f)
+		for i := range schemas {
+			schemas[i].File = path
 		}
-		res[f] = fileSchemas
+		res[path] = schemas
 	}
 	return res
 }
@@ -219,7 +221,8 @@ func collectSchemasFromBuf(
 	var doc yaml.Node
 	if err := yaml.Unmarshal(buf, &doc); err != nil {
 		log.DebugContext(ctx, "can't unmarshal file", "file", path, "error", err)
-		// TODO partial unmarshal?
+		// ok=false keeps the last good index entry: a buffer is routinely
+		// invalid for a moment while the user edits it.
 		return nil, false
 	}
 	if doc.Kind == yaml.DocumentNode && len(doc.Content) > 0 {

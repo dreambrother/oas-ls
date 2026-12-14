@@ -51,19 +51,34 @@ func (s Scope) ExcludeDirs() []string {
 }
 
 // Indexable reports whether path belongs to the index: it must have a
-// supported YAML extension and must not be inside an excluded directory.
+// supported YAML extension, must live under one of the workspace roots and
+// must not be inside an excluded directory. When the scope has no roots (for
+// example, no workspace folders were opened), any YAML file is indexable so
+// opened documents still work.
 func (s Scope) Indexable(path string) bool {
 	if !shouldIndex(path) {
 		return false
 	}
 
 	canonical := file.CanonicalPath(path)
+	if len(s.roots) > 0 && !s.underRoot(canonical) {
+		return false
+	}
 	for _, dir := range s.excludedAbs {
 		if isUnder(canonical, dir) {
 			return false
 		}
 	}
 	return true
+}
+
+func (s Scope) underRoot(path string) bool {
+	for _, root := range s.roots {
+		if isUnder(path, root) {
+			return true
+		}
+	}
+	return false
 }
 
 // isUnder reports whether path is dir itself or lies inside it.

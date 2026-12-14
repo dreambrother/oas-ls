@@ -255,6 +255,29 @@ func (h *Handler) DidClose(ctx context.Context, params *lsp.DidCloseTextDocument
 	return nil
 }
 
+func (h *Handler) DidSave(ctx context.Context, params *lsp.DidSaveTextDocumentParams) error {
+	uri := params.TextDocument.URI
+	h.debouncer.Cancel(string(uri))
+
+	path, err := file.ToPath(uri)
+	if err != nil {
+		h.log.ErrorContext(ctx, "Can't parse file path", "doc", uri, "error", err)
+		return nil
+	}
+
+	// The open buffer is the text the user sees and the content just saved.
+	text, ok := h.documents.Text(uri)
+	if !ok {
+		if params.Text == nil {
+			return nil
+		}
+		text = *params.Text
+	}
+	h.schemaRegistry.Reindex(ctx, h.scope, path, text)
+
+	return nil
+}
+
 func (h *Handler) Shutdown(_ context.Context) error {
 	h.debouncer.Stop()
 	return nil

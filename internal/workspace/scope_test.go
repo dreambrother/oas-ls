@@ -10,8 +10,9 @@ import (
 )
 
 func TestScope_Indexable(t *testing.T) {
-	root1 := t.TempDir()
-	root2 := t.TempDir()
+	root1 := fileutil.CanonicalDir(t.TempDir())
+	root2 := fileutil.CanonicalDir(t.TempDir())
+	outside := fileutil.CanonicalDir(t.TempDir())
 	scope := NewScope([]string{root1, root2}, []string{"vendor", "internal/generated"})
 
 	tests := []struct {
@@ -26,6 +27,8 @@ func TestScope_Indexable(t *testing.T) {
 		{name: "similar directory prefix", path: filepath.Join(root1, "vendor2", "schema.yaml"), want: true},
 		{name: "unsupported extension", path: filepath.Join(root1, "schema.json"), want: false},
 		{name: "no extension", path: filepath.Join(root1, "schema"), want: false},
+		{name: "outside workspace roots", path: filepath.Join(outside, "schema.yaml"), want: false},
+		{name: "outside root with similar prefix", path: filepath.Join(root1+"-other", "schema.yaml"), want: false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -33,6 +36,13 @@ func TestScope_Indexable(t *testing.T) {
 				t.Errorf("Indexable(%q) = %v, want %v", tt.path, got, tt.want)
 			}
 		})
+	}
+}
+
+func TestScope_Indexable_NoRoots(t *testing.T) {
+	scope := NewScope(nil, nil)
+	if !scope.Indexable(filepath.Join(t.TempDir(), "schema.yaml")) {
+		t.Error("a scope without roots must accept any YAML file so open documents work")
 	}
 }
 

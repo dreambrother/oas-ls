@@ -12,6 +12,25 @@ import (
 	"github.com/owenrumney/go-lsp/servertest"
 )
 
+func TestInitialize_AdvertisesTextDocumentSync(t *testing.T) {
+	fake := &FakeSchemaRegistry{}
+	h := newTestServerWithRegistry(t, fake, servertest.WithInitializeParams(&lsp.InitializeParams{}))
+
+	sync := h.InitResult.Capabilities.TextDocumentSync
+	if sync == nil {
+		t.Fatal("textDocumentSync capability is missing")
+	}
+	if sync.OpenClose == nil || !*sync.OpenClose {
+		t.Error("openClose must be enabled")
+	}
+	if sync.Change != lsp.SyncIncremental {
+		t.Errorf("change = %v, want incremental", sync.Change)
+	}
+	if sync.Save == nil {
+		t.Error("save must be advertised so the client sends didSave")
+	}
+}
+
 func TestInitialize_NoOptions(t *testing.T) {
 	fake := &FakeSchemaRegistry{}
 	newTestServerWithRegistry(
