@@ -33,10 +33,11 @@ type FileSource interface {
 }
 
 type Registry struct {
-	schemasByFile map[string][]Schema
-	log           *slog.Logger
-	workspace     FileSource
-	mu            sync.RWMutex
+	schemasByFile  map[string][]Schema
+	pendingSchemas map[string][]Schema // schemas indexed from buffers while main index is running
+	log            *slog.Logger
+	workspace      FileSource
+	mu             sync.RWMutex
 }
 
 func NewRegistry(log *slog.Logger, workspace FileSource) *Registry {
@@ -62,11 +63,19 @@ func (reg *Registry) Schemas() []Schema {
 }
 
 func (reg *Registry) IndexAsync(ctx context.Context, scope Scope) {
-	// TODO dirty map for buffers changes
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.pendingSchemas = make(map[string][]Schema)
+
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
 				reg.log.ErrorContext(ctx, "panic during workspace indexing", "panic", r)
+				reg.mu.Lock()
+				defer reg.mu.Unlock()
+				// cleanup pendingSchemas
+				maps.Copy(reg.schemasByFile, reg.pendingSchemas)
+				reg.pendingSchemas = nil
 			}
 		}()
 		reg.Index(ctx, scope)
@@ -84,6 +93,8 @@ func (reg *Registry) Index(ctx context.Context, scope Scope) {
 	schemas := reg.collectSchemas(ctx, log, toIndex)
 	reg.mu.Lock()
 	reg.schemasByFile = schemas
+	maps.Copy(reg.schemasByFile, reg.pendingSchemas)
+	reg.pendingSchemas = nil
 	reg.mu.Unlock()
 
 	log.DebugContext(ctx, "finish", "schemas count", len(reg.Schemas()), "duration", time.Since(start))
@@ -103,7 +114,11 @@ func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text
 	schemas, ok := collectSchemasFromBuf(ctx, log, path, []byte(text))
 	if ok {
 		reg.mu.Lock()
-		reg.schemasByFile[path] = schemas
+		if reg.pendingSchemas != nil {
+			reg.pendingSchemas[path] = schemas
+		} else {
+			reg.schemasByFile[path] = schemas
+		}
 		reg.mu.Unlock()
 	}
 
@@ -124,7 +139,12 @@ func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) 
 	schemas, ok := reg.collectSchemasFromFile(ctx, log, path)
 	if ok {
 		reg.mu.Lock()
-		if len(schemas) == 0 {
+		if reg.pendingSchemas != nil {
+			if len(schemas) == 0 {
+				schemas = []Schema{}
+			}
+			reg.pendingSchemas[path] = schemas
+		} else if len(schemas) == 0 {
 			delete(reg.schemasByFile, path)
 		} else {
 			reg.schemasByFile[path] = schemas
@@ -300,7 +320,11 @@ func (reg *Registry) Remove(ctx context.Context, path string) {
 
 	log.DebugContext(ctx, "start")
 	reg.mu.Lock()
-	delete(reg.schemasByFile, path)
+	if reg.pendingSchemas != nil {
+		reg.pendingSchemas[path] = []Schema{}
+	} else {
+		delete(reg.schemasByFile, path)
+	}
 	reg.mu.Unlock()
 	log.DebugContext(ctx, "finish", "duration", time.Since(start))
 }
