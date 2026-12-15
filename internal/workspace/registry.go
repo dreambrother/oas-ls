@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/dreambrother/oas-ls/internal/file"
 	"gopkg.in/yaml.v3"
@@ -75,6 +76,7 @@ func (reg *Registry) IndexAsync(ctx context.Context, scope Scope) {
 // Index builds the schema index for the given scope. It is best effort:
 // unreadable folders and files are logged and skipped.
 func (reg *Registry) Index(ctx context.Context, scope Scope) {
+	start := time.Now()
 	toIndex := reg.workspace.IndexableFiles(ctx, scope.Roots(), scope.ExcludeDirs())
 	log := reg.log.With("operation", "index")
 	log.DebugContext(ctx, "start", "count", len(toIndex))
@@ -84,10 +86,11 @@ func (reg *Registry) Index(ctx context.Context, scope Scope) {
 	reg.schemasByFile = schemas
 	reg.mu.Unlock()
 
-	log.DebugContext(ctx, "finish", "schemas count", len(reg.Schemas()))
+	log.DebugContext(ctx, "finish", "schemas count", len(reg.Schemas()), "duration", time.Since(start))
 }
 
 func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text string) {
+	start := time.Now()
 	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "reindex opened file", "file", path)
 	if !scope.Indexable(path) {
@@ -104,10 +107,11 @@ func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text
 		reg.mu.Unlock()
 	}
 
-	log.DebugContext(ctx, "finish")
+	log.DebugContext(ctx, "finish", "duration", time.Since(start))
 }
 
 func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) {
+	start := time.Now()
 	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "reindex file", "file", path)
 	if !scope.Indexable(path) {
@@ -128,7 +132,7 @@ func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) 
 		reg.mu.Unlock()
 	}
 
-	log.DebugContext(ctx, "finish")
+	log.DebugContext(ctx, "finish", "duration", time.Since(start))
 }
 
 func (reg *Registry) collectSchemas(
@@ -209,6 +213,7 @@ func (reg *Registry) collectSchemasFromFile(
 		}
 	}
 	schemas, ok := collectSchemasFromBuf(ctx, log, path, data)
+	// TODO always update index when reading file?
 	return schemas, ok
 }
 
@@ -289,6 +294,7 @@ func componentSchemas(key *yaml.Node, value *yaml.Node) ([]*yaml.Node, bool) {
 }
 
 func (reg *Registry) Remove(ctx context.Context, path string) {
+	start := time.Now()
 	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "remove file from index", "file", path)
 
@@ -296,5 +302,5 @@ func (reg *Registry) Remove(ctx context.Context, path string) {
 	reg.mu.Lock()
 	delete(reg.schemasByFile, path)
 	reg.mu.Unlock()
-	log.DebugContext(ctx, "finish")
+	log.DebugContext(ctx, "finish", "duration", time.Since(start))
 }
