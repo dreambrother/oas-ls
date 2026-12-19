@@ -14,6 +14,7 @@ Only **YAML** specs are supported so far (`.yaml`, `.yml`, `.YAML`, `.YML`).
 - [x] **Completions** for `$ref` targets
 - [ ] **Find usages / references**
 - [ ] **Rename** a symbol and update all its `$ref`s
+- [ ] **Work Done Progress** ($/progress)
 
 ## Configuration
 
