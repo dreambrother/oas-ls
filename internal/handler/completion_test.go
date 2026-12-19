@@ -14,7 +14,7 @@ import (
 )
 
 func TestCompletion(t *testing.T) {
-	h, registry := newCompletionTestServer(t)
+	h, registry := newIndexedTestServer(t)
 
 	if h.InitResult == nil || h.InitResult.Capabilities.CompletionProvider == nil {
 		t.Fatal("expected the server to advertise completionProvider")
@@ -65,7 +65,7 @@ func TestCompletion(t *testing.T) {
 	}
 }
 
-func newCompletionTestServer(t *testing.T) (*servertest.Harness, *workspace.QueuedRegistry) {
+func newIndexedTestServer(t *testing.T) (*servertest.Harness, *workspace.QueuedRegistry) {
 	t.Helper()
 	log := testutil.NewLogger(t)
 	registry := workspace.NewQueuedRegistry(workspace.NewRegistry(log, workspace.NewFS(log)))

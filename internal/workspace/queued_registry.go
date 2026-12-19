@@ -29,6 +29,10 @@ func (q *QueuedRegistry) Schemas() []Schema {
 	return q.registry.Schemas()
 }
 
+func (q *QueuedRegistry) Find(path, pointer string) (Schema, bool) {
+	return q.registry.Find(path, pointer)
+}
+
 func (q *QueuedRegistry) Index(ctx context.Context, scope Scope) {
 	q.enqueue(ctx, func() {
 		q.registry.Index(ctx, scope)

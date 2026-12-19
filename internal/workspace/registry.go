@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -19,9 +20,12 @@ type Schema struct {
 	Name    string
 	File    string
 	Pointer string
-	Line    int
-	Start   int
-	End     int
+	// Line, Character and EndCharacter describe the 0-based LSP range of the
+	// schema key on a single line without YAML tags or anchors. Characters are
+	// UTF-16 code unit offsets.
+	Line         int
+	Character    int
+	EndCharacter int
 }
 
 type FileSource interface {
@@ -45,6 +49,21 @@ func NewRegistry(log *slog.Logger, workspace FileSource) *Registry {
 		log:           log,
 		workspace:     workspace,
 	}
+}
+
+// Find returns the indexed schema at pointer within file. The path is
+// canonicalized the same way as index keys, so callers may pass either an
+// absolute path or a path obtained from a workspace root or symlinked alias.
+func (reg *Registry) Find(path, pointer string) (Schema, bool) {
+	path = file.CanonicalPath(path)
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	for _, schema := range reg.schemasByFile[path] {
+		if schema.Pointer == pointer {
+			return schema, true
+		}
+	}
+	return Schema{}, false
 }
 
 func (reg *Registry) Schemas() []Schema {
@@ -249,32 +268,41 @@ func collectSchemasFromBuf(
 		if root.Kind != yaml.MappingNode { // not OpenAPI YAML
 			return nil, false
 		}
-		return collectSchemasFromNodes(doc.Content[0].Content, path, ""), true
+		lines := strings.Split(string(buf), "\n")
+		return collectSchemasFromNodes(doc.Content[0].Content, path, "", lines), true
 	}
 
 	return nil, false
 }
 
-func collectSchemasFromNodes(nodes []*yaml.Node, path string, prefix string) []Schema {
+func collectSchemasFromNodes(nodes []*yaml.Node, path string, prefix string, lines []string) []Schema {
 	var res []Schema
 	for i := 1; i+1 <= len(nodes); i += 2 {
 		key := nodes[i-1]
 		value := nodes[i]
 		if isSchema(value) {
+			line, character, endCharacter := keyPosition(key, lines)
 			res = append(res, Schema{
-				Name:    key.Value,
-				File:    path, // TODO abs?
-				Pointer: prefix + key.Value,
-				Line:    key.Line,
-				// TODO Start, End
+				Name:         key.Value,
+				File:         path,
+				Pointer:      prefix + pointerToken(key.Value),
+				Line:         line,
+				Character:    character,
+				EndCharacter: endCharacter,
 			})
 		}
 		schemas, ok := componentSchemas(key, value)
 		if ok {
-			res = slices.AppendSeq(res, slices.Values(collectSchemasFromNodes(schemas, path, "components/schemas/")))
+			res = slices.AppendSeq(res, slices.Values(collectSchemasFromNodes(schemas, path, "components/schemas/", lines)))
 		}
 	}
 	return res
+}
+
+// pointerToken escapes a key for a JSON Pointer token.
+func pointerToken(key string) string {
+	key = strings.ReplaceAll(key, "~", "~0")
+	return strings.ReplaceAll(key, "/", "~1")
 }
 
 func isSchema(node *yaml.Node) bool {

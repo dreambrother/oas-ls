@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/dreambrother/oas-ls/internal/file"
+	"github.com/dreambrother/oas-ls/internal/workspace"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
 )
@@ -111,8 +112,29 @@ components:
       type: object
 `
 
+type schemaFinderStub struct {
+	schemas []workspace.Schema
+}
+
+func (s schemaFinderStub) Find(path, pointer string) (workspace.Schema, bool) {
+	for _, schema := range s.schemas {
+		if schema.File == path && schema.Pointer == pointer {
+			return schema, true
+		}
+	}
+	return workspace.Schema{}, false
+}
+
 func TestDefinition_OriginSelectionRange(t *testing.T) {
-	uri, store, doc := openDocument(t, originTestContent)
+	uri, doc := openDocument(t, originTestContent)
+	schemas := schemaFinderStub{schemas: []workspace.Schema{{
+		Name:         "Foo",
+		File:         file.CanonicalPath("/virtual/search.yaml"),
+		Pointer:      "components/schemas/Foo",
+		Line:         6,
+		Character:    4,
+		EndCharacter: 7,
+	}}}
 
 	links, err := Definition(
 		context.Background(),
@@ -122,7 +144,7 @@ func TestDefinition_OriginSelectionRange(t *testing.T) {
 			TextDocument: lsp.TextDocumentIdentifier{URI: uri},
 			Position:     lsp.Position{Line: 3},
 		},
-		store,
+		schemas,
 	)
 	if err != nil {
 		t.Fatalf("Definition: %v", err)
@@ -155,7 +177,7 @@ func TestDefinition_OriginSelectionRange(t *testing.T) {
 }
 
 func TestDefinition_NotRef(t *testing.T) {
-	uri, store, doc := openDocument(t, originTestContent)
+	uri, doc := openDocument(t, originTestContent)
 
 	links, err := Definition(
 		context.Background(),
@@ -165,7 +187,7 @@ func TestDefinition_NotRef(t *testing.T) {
 			TextDocument: lsp.TextDocumentIdentifier{URI: uri},
 			Position:     lsp.Position{Line: 1},
 		},
-		store,
+		schemaFinderStub{},
 	)
 	if err != nil {
 		t.Fatalf("Definition: %v", err)
@@ -175,7 +197,28 @@ func TestDefinition_NotRef(t *testing.T) {
 	}
 }
 
-func openDocument(t *testing.T, content string) (lsp.DocumentURI, *document.Store, *document.Document) {
+func TestDefinition_UnknownSchema(t *testing.T) {
+	uri, doc := openDocument(t, originTestContent)
+
+	links, err := Definition(
+		context.Background(),
+		slog.New(slog.DiscardHandler),
+		doc,
+		&lsp.DefinitionParams{
+			TextDocument: lsp.TextDocumentIdentifier{URI: uri},
+			Position:     lsp.Position{Line: 3},
+		},
+		schemaFinderStub{},
+	)
+	if err != nil {
+		t.Fatalf("Definition: %v", err)
+	}
+	if len(links) != 0 {
+		t.Fatalf("expected 0 links, got %d", len(links))
+	}
+}
+
+func openDocument(t *testing.T, content string) (lsp.DocumentURI, *document.Document) {
 	t.Helper()
 
 	uri := file.ToDocumentURI("/virtual/search.yaml")
@@ -194,5 +237,5 @@ func openDocument(t *testing.T, content string) (lsp.DocumentURI, *document.Stor
 	if !ok {
 		t.Fatal("document not found")
 	}
-	return uri, store, doc
+	return uri, doc
 }

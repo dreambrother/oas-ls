@@ -28,6 +28,7 @@ type SchemaRegistry interface {
 	Reindex(context.Context, workspace.Scope, string, string)
 	ReindexFile(context.Context, workspace.Scope, string)
 	Remove(context.Context, string)
+	Find(string, string) (workspace.Schema, bool)
 	Schemas() []workspace.Schema
 }
 
@@ -437,7 +438,7 @@ func (h *Handler) DefinitionLinks(ctx context.Context, params *lsp.DefinitionPar
 		return nil, fmt.Errorf("document not found: %s", params.TextDocument.URI)
 	}
 	log := h.log.With("operation", "definition")
-	return feature.Definition(ctx, log, doc, params, h.documents)
+	return feature.Definition(ctx, log, doc, params, h.schemaRegistry)
 }
 
 func (h *Handler) Completion(ctx context.Context, params *lsp.CompletionParams) (*lsp.CompletionList, error) {

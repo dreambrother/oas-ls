@@ -12,10 +12,13 @@ import (
 )
 
 func TestDefinition(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/internal/create.yaml")
 
-	h.DidOpen(uri, "yaml", content)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 17, 39) // components.yaml#/CreateResult
 
 	expectDefinition(t, links, "definition/internal/components.yaml", 6, 0, 6, 12)
@@ -23,12 +26,18 @@ func TestDefinition(t *testing.T) {
 }
 
 func TestDefinition_AfterDocChange(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/internal/create.yaml")
 	_, changedContent := loadTestdata(t, "definition/internal/create-changed.yaml")
 
-	h.DidOpen(uri, "yaml", content)
-	h.DidChange(uri, 2, changedContent)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
+	if err := h.DidChange(uri, 2, changedContent); err != nil {
+		t.Fatalf("didChange: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 10, 34) // components.yaml#/CreateRequest2
 
 	expectDefinition(t, links, "definition/internal/components.yaml", 12, 0, 12, 14)
@@ -36,10 +45,13 @@ func TestDefinition_AfterDocChange(t *testing.T) {
 }
 
 func TestDefinition_SameDocComponentsSchemas(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/internal/search.yaml")
 
-	h.DidOpen(uri, "yaml", content)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 17, 40) // #/components/schemas/SearchResult
 
 	expectDefinition(t, links, "definition/internal/search.yaml", 23, 4, 23, 16)
@@ -47,10 +59,13 @@ func TestDefinition_SameDocComponentsSchemas(t *testing.T) {
 }
 
 func TestDefinition_SameDocRef(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/internal/components.yaml")
 
-	h.DidOpen(uri, "yaml", content)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 10, 15) // #/SomeType
 
 	expectDefinition(t, links, "definition/internal/components.yaml", 15, 0, 15, 8)
@@ -58,10 +73,13 @@ func TestDefinition_SameDocRef(t *testing.T) {
 }
 
 func TestDefinition_FileRef(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/api.yaml")
 
-	h.DidOpen(uri, "yaml", content)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 3, 20) // internal/create.yaml
 
 	expectDefinition(t, links, "definition/internal/create.yaml", 0, 0, 0, 0)
@@ -125,10 +143,13 @@ func expectOriginRange(
 }
 
 func TestDefinition_NotRef(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/api.yaml")
 
-	h.DidOpen(uri, "yaml", content)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 1, 1)
 
 	if len(links) != 0 {
@@ -137,10 +158,13 @@ func TestDefinition_NotRef(t *testing.T) {
 }
 
 func TestDefinition_UnknownFile(t *testing.T) {
-	h := newTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, content := loadTestdata(t, "definition/internal/components.yaml")
 
-	h.DidOpen(uri, "yaml", content)
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
 	links := definitionLinks(t, h, uri, 4, 28)
 
 	if len(links) != 0 {

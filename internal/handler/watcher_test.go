@@ -113,7 +113,7 @@ func TestDidChangeWatchedFiles_ContinuesAfterInvalidURI(t *testing.T) {
 // watched-files event for an open document must not replace its buffer-based
 // index with on-disk schemas.
 func TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer(t *testing.T) {
-	h, registry := newCompletionTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
 	content := "OnlyInBuffer:\n  type: object\n"
 

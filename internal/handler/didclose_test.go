@@ -138,7 +138,7 @@ func TestDidClose_NonFileURI(t *testing.T) {
 // shadows the on-disk version, and closing the document makes the registry fall
 // back to the file contents again.
 func TestDidClose_RestoresDiskContent(t *testing.T) {
-	h, registry := newCompletionTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
 	content := "OnlyInBuffer:\n  type: object\n"
 

@@ -10,17 +10,25 @@ import (
 
 	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/textpos"
+	"github.com/dreambrother/oas-ls/internal/workspace"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
 	"gopkg.in/yaml.v3"
 )
+
+// SchemaFinder resolves $ref targets against the schema index. Find receives
+// the target path resolved against the current document; implementations must
+// canonicalize it before looking up the indexed file.
+type SchemaFinder interface {
+	Find(path, pointer string) (workspace.Schema, bool)
+}
 
 func Definition(
 	ctx context.Context,
 	log *slog.Logger,
 	doc *document.Document,
 	params *lsp.DefinitionParams,
-	docs *document.Store,
+	schemas SchemaFinder,
 ) ([]lsp.LocationLink, error) {
 	line, ok := doc.Line(params.Position.Line)
 	if !ok {
@@ -37,7 +45,7 @@ func Definition(
 		log.WarnContext(ctx, "can't resolve document path", "error", err)
 		return nil, nil
 	}
-	loc, ok := findLocation(ref, path, docs)
+	loc, ok := findLocation(ref, path, schemas)
 	if !ok {
 		log.DebugContext(ctx, "definition is not found", "definition", ref, "source", path)
 		return nil, nil
@@ -84,13 +92,13 @@ func parseRef(line string) (ref string, start, end int, ok bool) {
 	return "", 0, 0, false
 }
 
-func findLocation(ref string, docPath string, docs *document.Store) (lsp.Location, bool) {
-	path, pointer, found := strings.Cut(ref, "#/")
+func findLocation(ref string, docPath string, schemas SchemaFinder) (lsp.Location, bool) {
+	refPath, pointer, found := strings.Cut(ref, "#/")
 	if !found {
-		refPath := filepath.Join(filepath.Dir(docPath), filepath.Clean(path))
-		if fileExists(refPath) { // if file click
+		path := filepath.Join(filepath.Dir(docPath), filepath.Clean(refPath))
+		if fileExists(path) { // if file click
 			return lsp.Location{
-				URI:   file.ToDocumentURI(refPath),
+				URI:   file.ToDocumentURI(path),
 				Range: lsp.Range{},
 			}, true
 		}
@@ -98,24 +106,18 @@ func findLocation(ref string, docPath string, docs *document.Store) (lsp.Locatio
 	}
 
 	var targetPath string
-	if len(path) == 0 { // if current file
+	if len(refPath) == 0 { // if current file
 		targetPath = docPath
 	} else {
-		targetPath = filepath.Join(filepath.Dir(docPath), filepath.Clean(path))
+		targetPath = filepath.Join(filepath.Dir(docPath), filepath.Clean(refPath))
 	}
-	data, ok := readFile(targetPath, docs)
-
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return lsp.Location{}, false
-	}
-
-	n, ok := resolvePointer(&doc, pointer)
+	schema, ok := schemas.Find(targetPath, pointer)
 	if !ok {
 		return lsp.Location{}, false
 	}
 
-	start, end := nodeRange(data, n)
+	start := lsp.Position{Line: schema.Line, Character: schema.Character}
+	end := lsp.Position{Line: schema.Line, Character: schema.EndCharacter}
 	return lsp.Location{
 		URI: file.ToDocumentURI(targetPath),
 		Range: lsp.Range{
@@ -128,62 +130,4 @@ func findLocation(ref string, docPath string, docs *document.Store) (lsp.Locatio
 func fileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
-}
-
-func readFile(path string, docs *document.Store) ([]byte, bool) {
-	if doc, ok := docs.Get(file.ToDocumentURI(path)); ok {
-		return []byte(doc.Text()), true
-	} else {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return nil, false
-		}
-		return data, true
-	}
-}
-
-func resolvePointer(n *yaml.Node, pointer string) (*yaml.Node, bool) {
-	if n.Kind != yaml.DocumentNode {
-		return nil, false
-	}
-	if len(n.Content) == 0 {
-		return nil, false
-	}
-	n = n.Content[0]
-
-	var title *yaml.Node
-	ok := true
-	for segment := range strings.SplitSeq(pointer, "/") {
-		title, n, ok = resolveSegment(n, segment)
-		if !ok {
-			return nil, false
-		}
-	}
-	return title, true
-}
-
-func resolveSegment(n *yaml.Node, s string) (title *yaml.Node, content *yaml.Node, ok bool) {
-	if n.Kind != yaml.MappingNode {
-		return nil, nil, false
-	}
-	for i := 0; i < len(n.Content); i += 2 {
-		if n.Content[i].Value == s {
-			return n.Content[i], n.Content[i+1], true
-		}
-	}
-	return nil, nil, false
-}
-
-// nodeRange converts a yaml.v3 node into an LSP Range. yaml.v3 reports 1-based
-// lines and code-point columns, while LSP (given the advertised UTF-16
-// encoding) uses 0-based lines and UTF-16 code-unit offsets.
-func nodeRange(data []byte, n *yaml.Node) (start, end lsp.Position) {
-	line := n.Line - 1
-	var text string
-	if lines := strings.Split(string(data), "\n"); line >= 0 && line < len(lines) {
-		text = lines[line]
-	}
-	start = lsp.Position{Line: line, Character: textpos.UTF16Column(text, n.Column-1)}
-	end = lsp.Position{Line: line, Character: start.Character + textpos.UTF16Len(n.Value)}
-	return start, end
 }

@@ -93,25 +93,29 @@ the binary is resolved from `PATH`):
 
 ### Indexing
 
-- **Asynchronous indexing.** Workspace scans run in the background. While a scan
-is in progress, completions may be based on the previously indexed state until
-the scan finishes.
+- **Asynchronous indexing.** Workspace scans and debounced file reindexes run in
+the background. While an update is pending, completions and go to definition
+may be based on the previously indexed state.
 
 ### Go to definition
 
 - **Line-based targeting.** `$ref` is detected by parsing the single line under
-the cursor, not the syntax node at the exact cursor position.
-- **No JSON Pointer array indices.** A pointer segment is only resolved against
-object keys. Refs whose path traverses an array — e.g.
-`#/components/schemas/User/allOf/0` or
-`#/paths/~1users/get/parameters/1/schema` — are not resolved
-(`resolveSegment` only handles `MappingNode`, not `SequenceNode`).
-- **No JSON Pointer escaping.** Pointer tokens are compared with object keys
-verbatim, so the `~1` (`/`) and `~0` (`~`) escape sequences are not decoded.
-This breaks refs into `paths`, whose keys are URL paths containing `/` — e.g.
-`#/paths/~1users~1{id}` does not resolve to the key `/users/{id}`.
-- **No percent-decoding.** The `$ref` fragment is treated as-is; percent-encoded
-fragments (e.g. `%7B` for `{`) are not decoded before pointer resolution.
+the cursor, not the syntax node at the exact cursor position. Schema keys are
+expected on a single line without YAML tags or anchors; unusual key forms may
+be highlighted approximately.
+- **Only indexed schemas are resolved.** A `$ref` pointer resolves only when it
+names an indexed schema: a schema-like mapping at the document root or under
+`components/schemas`. Refs to other components (such as `components/responses`
+or `components/parameters`), nested subschemas and array items are not
+resolved.
+- **Only indexed targets are resolved.** Pointer targets must be part of the
+workspace index; files outside the workspace roots or inside excluded
+directories are not found. File-only refs (`$ref: path`) only check that the
+file exists on disk.
+- **Pointer matching is verbatim.** Indexed schema keys are JSON-Pointer-escaped
+(`/` as `~1`, `~` as `~0`), and the `$ref` pointer is compared with them
+verbatim; percent-encoded fragments (for example `%7B` for `{`) are not
+decoded.
 
 ### Completions
 

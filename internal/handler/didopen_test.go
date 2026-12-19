@@ -85,7 +85,7 @@ func TestDidOpen_NonFileURI(t *testing.T) {
 }
 
 func TestDidOpen_ReplacesDiskIndexWithBuffer(t *testing.T) {
-	h, registry := newCompletionTestServer(t)
+	h, registry := newIndexedTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
 	content := "OnlyInBuffer:\n  type: object\n"
 

@@ -30,6 +30,15 @@ func (reg *FakeSchemaRegistry) Schemas() []workspace.Schema {
 	return reg.schemas
 }
 
+func (reg *FakeSchemaRegistry) Find(path, pointer string) (workspace.Schema, bool) {
+	for _, schema := range reg.schemas {
+		if schema.File == path && schema.Pointer == pointer {
+			return schema, true
+		}
+	}
+	return workspace.Schema{}, false
+}
+
 func (ref *FakeSchemaRegistry) Reindex(_ context.Context, _ workspace.Scope, _ string, _ string) {
 }
 
@@ -79,6 +88,10 @@ type recordingRegistry struct {
 func (reg *recordingRegistry) Index(context.Context, workspace.Scope) {}
 
 func (reg *recordingRegistry) Schemas() []workspace.Schema { return nil }
+
+func (reg *recordingRegistry) Find(string, string) (workspace.Schema, bool) {
+	return workspace.Schema{}, false
+}
 
 func (reg *recordingRegistry) Reindex(_ context.Context, _ workspace.Scope, path string, text string) {
 	reg.mu.Lock()
