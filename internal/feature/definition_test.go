@@ -78,6 +78,35 @@ func TestParseRef(t *testing.T) {
 			line:   "description: $ref",
 			wantOK: false,
 		},
+		{
+			name:      "sequence item",
+			line:      "- $ref: '#/First'",
+			wantRef:   "#/First",
+			wantStart: 9,
+			wantEnd:   16,
+			wantOK:    true,
+		},
+		{
+			name:      "indented sequence item",
+			line:      "  - $ref: '#/First'",
+			wantRef:   "#/First",
+			wantStart: 11,
+			wantEnd:   18,
+			wantOK:    true,
+		},
+		{
+			name:      "sequence item with flow mapping",
+			line:      "- { $ref: '#/First' }",
+			wantRef:   "#/First",
+			wantStart: 11,
+			wantEnd:   18,
+			wantOK:    true,
+		},
+		{
+			name:   "sequence item without ref",
+			line:   "- type: object",
+			wantOK: false,
+		},
 	}
 
 	for _, tt := range tests {

@@ -77,19 +77,23 @@ func parseRef(line string) (ref string, start, end int, ok bool) {
 	if err != nil {
 		return "", 0, 0, false
 	}
-	if refNode.Kind == yaml.DocumentNode {
-		refNode = refNode.Content[0]
-		if refNode.Kind == yaml.MappingNode && refNode.Content[0].Value == "$ref" {
-			value := refNode.Content[1]
-			start = value.Column - 1 // yaml.v3 reports 1-based code-point columns
-			if value.Style == yaml.SingleQuotedStyle || value.Style == yaml.DoubleQuotedStyle {
-				start++ // a quoted scalar starts at the opening quote
-			}
-			end = start + utf8.RuneCountInString(value.Value)
-			return value.Value, start, end, true
-		}
+	if refNode.Kind != yaml.DocumentNode || len(refNode.Content) == 0 {
+		return "", 0, 0, false
 	}
-	return "", 0, 0, false
+	node := refNode.Content[0]
+	for node.Kind == yaml.SequenceNode && len(node.Content) > 0 {
+		node = node.Content[0]
+	}
+	if node.Kind != yaml.MappingNode || len(node.Content) < 2 || node.Content[0].Value != "$ref" {
+		return "", 0, 0, false
+	}
+	value := node.Content[1]
+	start = value.Column - 1 // yaml.v3 reports 1-based code-point columns
+	if value.Style == yaml.SingleQuotedStyle || value.Style == yaml.DoubleQuotedStyle {
+		start++ // a quoted scalar starts at the opening quote
+	}
+	end = start + utf8.RuneCountInString(value.Value)
+	return value.Value, start, end, true
 }
 
 func findLocation(ref string, docPath string, schemas SchemaFinder) (lsp.Location, bool) {
