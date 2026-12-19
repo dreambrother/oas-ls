@@ -14,7 +14,7 @@ import (
 )
 
 func TestCompletion(t *testing.T) {
-	h := newCompletionTestServer(t)
+	h, registry := newCompletionTestServer(t)
 
 	if h.InitResult == nil || h.InitResult.Capabilities.CompletionProvider == nil {
 		t.Fatal("expected the server to advertise completionProvider")
@@ -24,6 +24,7 @@ func TestCompletion(t *testing.T) {
 	if err := h.DidOpen(uri, "yaml", content); err != nil {
 		t.Fatalf("didOpen: %v", err)
 	}
+	syncRegistry(t, h, registry, uri)
 
 	// line 17 is "$ref: '#/components/schemas/SearchResult'"
 	items := completionItems(t, h, uri, 17, 40)
@@ -64,10 +65,10 @@ func TestCompletion(t *testing.T) {
 	}
 }
 
-func newCompletionTestServer(t *testing.T) *servertest.Harness {
+func newCompletionTestServer(t *testing.T) (*servertest.Harness, *workspace.QueuedRegistry) {
 	t.Helper()
 	log := testutil.NewLogger(t)
-	registry := workspace.NewRegistry(log, workspace.NewFS(log))
+	registry := workspace.NewQueuedRegistry(workspace.NewRegistry(log, workspace.NewFS(log)))
 	h := newTestServerWithRegistry(
 		t,
 		registry,
@@ -81,10 +82,30 @@ func newCompletionTestServer(t *testing.T) *servertest.Harness {
 	// Indexing is asynchronous now. Wait for the initial scan so that later
 	// didOpen calls cannot be overwritten by a still-running scan.
 	waitForWorkspaceIndex(t, registry)
-	return h
+	return h, registry
 }
 
-func waitForWorkspaceIndex(t *testing.T, registry *workspace.Registry) {
+func waitForRegistryIdle(t *testing.T, registry *workspace.QueuedRegistry) {
+	t.Helper()
+	if err := registry.Wait(t.Context()); err != nil {
+		t.Fatalf("wait for registry: %v", err)
+	}
+}
+
+// syncRegistry flushes LSP notifications sent before the call and waits until
+// the registry worker has processed all queued jobs.
+func syncRegistry(
+	t *testing.T,
+	h *servertest.Harness,
+	registry *workspace.QueuedRegistry,
+	uri lsp.DocumentURI,
+) {
+	t.Helper()
+	_ = completionItems(t, h, uri, 0, 0)
+	waitForRegistryIdle(t, registry)
+}
+
+func waitForWorkspaceIndex(t *testing.T, registry *workspace.QueuedRegistry) {
 	t.Helper()
 
 	deadline := time.Now().Add(5 * time.Second)
@@ -94,6 +115,7 @@ func waitForWorkspaceIndex(t *testing.T, registry *workspace.Registry) {
 		}
 		time.Sleep(time.Millisecond)
 	}
+	waitForRegistryIdle(t, registry)
 }
 
 func completionItems(t *testing.T, h *servertest.Harness, uri lsp.DocumentURI, line, char int) []lsp.CompletionItem {

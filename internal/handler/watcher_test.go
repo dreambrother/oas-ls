@@ -113,7 +113,7 @@ func TestDidChangeWatchedFiles_ContinuesAfterInvalidURI(t *testing.T) {
 // watched-files event for an open document must not replace its buffer-based
 // index with on-disk schemas.
 func TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer(t *testing.T) {
-	h := newCompletionTestServer(t)
+	h, registry := newCompletionTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
 	content := "OnlyInBuffer:\n  type: object\n"
 
@@ -130,6 +130,7 @@ func TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("didChangeWatchedFiles: %v", err)
 	}
+	syncRegistry(t, h, registry, uri)
 
 	byLabel := completionByLabel(t, h, uri)
 	if _, ok := byLabel["OnlyInBuffer"]; !ok {

@@ -16,7 +16,8 @@ import (
 func main() {
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: logLevel()}))
-	schemaRegistry := workspace.NewRegistry(logger, workspace.NewFS(logger))
+	registry := workspace.NewRegistry(logger, workspace.NewFS(logger))
+	schemaRegistry := workspace.NewQueuedRegistry(registry)
 	h := handler.NewHandler(logger, schemaRegistry, document.NewStore(), handler.NewTimerDebouncer())
 	srv := server.NewServer(
 		h,

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
+	"sync"
 	"time"
 
 	"github.com/dreambrother/oas-ls/internal/feature"
@@ -19,9 +21,10 @@ import (
 
 const reindexDelay = time.Second * 2
 const watchedFilesRegisterId = "oas-ls-watched-files"
+const watcherRequestTimeout = 5 * time.Second
 
 type SchemaRegistry interface {
-	IndexAsync(context.Context, workspace.Scope)
+	Index(context.Context, workspace.Scope)
 	Reindex(context.Context, workspace.Scope, string, string)
 	ReindexFile(context.Context, workspace.Scope, string)
 	Remove(context.Context, string)
@@ -39,10 +42,15 @@ type Handler struct {
 	log            *slog.Logger
 	schemaRegistry SchemaRegistry
 	debouncer      Debouncer
+	docMu          sync.Mutex // orders document changes, debounced reindex and root changes
+	scopeMu        sync.RWMutex
 	scope          workspace.Scope
 	client         *server.Client
 	clientCaps     lsp.ClientCapabilities
 	clientInfo     *lsp.ClientInfo
+	watcherMu      sync.Mutex
+	watcherSeq     int
+	watcherIDs     []string
 }
 
 func NewHandler(
@@ -64,7 +72,9 @@ func (h *Handler) Initialize(ctx context.Context, params *lsp.InitializeParams) 
 
 	roots := workspaceRoots(ctx, h.log, params)
 	opts := h.parseOptions(ctx, params)
+	h.scopeMu.Lock()
 	h.scope = workspace.NewScope(roots, opts.ExcludeDirs)
+	h.scopeMu.Unlock()
 	h.clientCaps = params.Capabilities
 	h.clientInfo = params.ClientInfo
 
@@ -74,32 +84,37 @@ func (h *Handler) Initialize(ctx context.Context, params *lsp.InitializeParams) 
 	}, nil
 }
 
+func (h *Handler) currentScope() workspace.Scope {
+	h.scopeMu.RLock()
+	defer h.scopeMu.RUnlock()
+	return h.scope
+}
+
 // Invoked by go-lsp
 func (h *Handler) SetClient(c *server.Client) {
 	h.client = c
 }
 
 func workspaceRoots(ctx context.Context, log *slog.Logger, params *lsp.InitializeParams) []string {
-	var rootsUris []lsp.DocumentURI
 	switch {
 	case len(params.WorkspaceFolders) > 0:
-		rootsUris = make([]lsp.DocumentURI, len(params.WorkspaceFolders))
-		for i := range rootsUris {
-			rootsUris[i] = params.WorkspaceFolders[i].URI
-		}
+		return workspaceFolderPaths(ctx, log, params.WorkspaceFolders)
 	case params.RootURI != nil:
-		rootsUris = []lsp.DocumentURI{*params.RootURI}
+		return workspaceFolderPaths(ctx, log, []lsp.WorkspaceFolder{{URI: *params.RootURI}})
 	case params.RootPath != nil:
-		rootsUris = []lsp.DocumentURI{file.ToDocumentURI(*params.RootPath)}
+		return workspaceFolderPaths(ctx, log, []lsp.WorkspaceFolder{{URI: file.ToDocumentURI(*params.RootPath)}})
 	default:
 		log.DebugContext(ctx, "no workspace folders; starting without workspace index")
+		return nil
 	}
+}
 
-	roots := make([]string, 0, len(rootsUris))
-	for _, rootURI := range rootsUris {
-		folderPath, err := file.ToPath(rootURI)
+func workspaceFolderPaths(ctx context.Context, log *slog.Logger, folders []lsp.WorkspaceFolder) []string {
+	roots := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		folderPath, err := file.ToPath(folder.URI)
 		if err != nil {
-			log.WarnContext(ctx, "skip workspace folder", "folder", rootURI, "error", err)
+			log.WarnContext(ctx, "skip workspace folder", "folder", folder.URI, "error", err)
 			continue
 		}
 		roots = append(roots, folderPath)
@@ -150,14 +165,12 @@ func (h *Handler) Initialized(ctx context.Context) {
 	)
 
 	if supportWatchFiles {
-		if err := h.registerWatchers(ctx); err != nil {
-			h.log.WarnContext(ctx, "can't register watchers", "error", err)
-		}
+		go h.syncWatchers(ctx)
 	} else {
 		h.log.WarnContext(ctx, "client does not support dynamic watched-file registration; index may go stale")
 	}
 
-	h.schemaRegistry.IndexAsync(ctx, h.scope)
+	h.schemaRegistry.Index(ctx, h.currentScope())
 }
 
 func (h *Handler) supportsDynamicWatchedFiles() bool {
@@ -168,38 +181,159 @@ func (h *Handler) supportsDynamicWatchedFiles() bool {
 		*ws.DidChangeWatchedFiles.DynamicRegistration
 }
 
-func (h *Handler) registerWatchers(ctx context.Context) error {
-	if len(h.scope.Roots()) == 0 {
+func (h *Handler) syncWatchers(ctx context.Context) {
+	if h.client == nil || !h.supportsDynamicWatchedFiles() {
+		return
+	}
+
+	h.watcherMu.Lock()
+	defer h.watcherMu.Unlock()
+
+	if err := h.replaceWatchers(ctx, h.currentScope().Roots()); err != nil {
+		h.log.WarnContext(ctx, "can't register watchers", "error", err)
+	}
+}
+
+func (h *Handler) replaceWatchers(ctx context.Context, roots []string) error {
+	var newID string
+	if len(roots) > 0 {
+		kind := lsp.WatchCreate | lsp.WatchChange | lsp.WatchDelete
+		watchers := make([]lsp.FileSystemWatcher, 0, len(roots))
+		for _, root := range roots {
+			watchers = append(watchers, lsp.FileSystemWatcher{
+				GlobPattern: filepath.ToSlash(filepath.Join(root, "**/*.{yaml,yml,YAML,YML}")),
+				Kind:        &kind,
+			})
+		}
+
+		opts, err := json.Marshal(lsp.DidChangeWatchedFilesRegistrationOptions{Watchers: watchers})
+		if err != nil {
+			return err
+		}
+
+		h.watcherSeq++
+		id := watchedFilesRegisterId
+		if h.watcherSeq > 1 {
+			id = fmt.Sprintf("%s-%d", watchedFilesRegisterId, h.watcherSeq)
+		}
+
+		reqCtx, cancel := context.WithTimeout(ctx, watcherRequestTimeout)
+		err = h.client.RegisterCapability(reqCtx, &lsp.RegistrationParams{
+			Registrations: []lsp.Registration{{
+				ID:              id,
+				Method:          "workspace/didChangeWatchedFiles",
+				RegisterOptions: opts,
+			}},
+		})
+		cancel()
+		if err != nil {
+			return err
+		}
+		newID = id
+	}
+
+	// Unregister previous registrations only after the new one is active so
+	// file events are not lost during re-registration.
+	remaining := make([]string, 0, len(h.watcherIDs)+1)
+	for _, id := range h.watcherIDs {
+		reqCtx, cancel := context.WithTimeout(ctx, watcherRequestTimeout)
+		err := h.client.UnregisterCapability(reqCtx, &lsp.UnregistrationParams{
+			Unregisterations: []lsp.Unregistration{{
+				ID:     id,
+				Method: "workspace/didChangeWatchedFiles",
+			}},
+		})
+		cancel()
+		if err != nil {
+			h.log.WarnContext(ctx, "can't unregister watchers", "id", id, "error", err)
+			remaining = append(remaining, id)
+		}
+	}
+	if newID != "" {
+		remaining = append(remaining, newID)
+	}
+	h.watcherIDs = remaining
+	return nil
+}
+
+func (h *Handler) DidChangeWorkspaceFolders(ctx context.Context, params *lsp.DidChangeWorkspaceFoldersParams) error {
+	if params == nil {
 		return nil
 	}
 
-	kind := lsp.WatchCreate | lsp.WatchChange | lsp.WatchDelete
-	watchers := make([]lsp.FileSystemWatcher, 0, len(h.scope.Roots()))
-	for _, root := range h.scope.Roots() {
-		watchers = append(watchers, lsp.FileSystemWatcher{
-			GlobPattern: filepath.ToSlash(filepath.Join(root, "**/*.{yaml,yml,YAML,YML}")),
-			Kind:        &kind,
-		})
+	added := workspace.CanonicalRoots(workspaceFolderPaths(ctx, h.log, params.Event.Added))
+	removed := workspace.CanonicalRoots(workspaceFolderPaths(ctx, h.log, params.Event.Removed))
+
+	h.docMu.Lock()
+	defer h.docMu.Unlock()
+	h.scopeMu.Lock()
+	oldScope := h.scope
+	oldRoots := oldScope.Roots()
+	nextRoots := applyRootChanges(oldRoots, added, removed)
+	if slices.Equal(nextRoots, oldRoots) {
+		h.scopeMu.Unlock()
+		return nil
+	}
+	newScope := workspace.NewScope(nextRoots, oldScope.ExcludeDirs())
+	if len(nextRoots) == 0 {
+		newScope = workspace.NewStrictScope(nextRoots, oldScope.ExcludeDirs())
+	}
+	h.scope = newScope
+	// Index and Reindex are queued in order; open document buffers are applied
+	// after the workspace rescan.
+	h.schemaRegistry.Index(ctx, newScope)
+	h.reindexOpenDocuments(ctx, newScope)
+	h.scopeMu.Unlock()
+
+	h.log.InfoContext(ctx, "workspace folders changed", "roots", nextRoots)
+
+	go h.syncWatchers(ctx)
+	return nil
+}
+
+func applyRootChanges(current, added, removed []string) []string {
+	removedSet := make(map[string]bool, len(removed))
+	for _, root := range removed {
+		removedSet[root] = true
 	}
 
-	opts, err := json.Marshal(lsp.DidChangeWatchedFilesRegistrationOptions{Watchers: watchers})
-	if err != nil {
-		return err
+	present := make(map[string]bool, len(current)+len(added))
+	roots := make([]string, 0, len(current)+len(added))
+	for _, root := range current {
+		if removedSet[root] || present[root] {
+			continue
+		}
+		present[root] = true
+		roots = append(roots, root)
 	}
+	for _, root := range added {
+		if present[root] {
+			continue
+		}
+		present[root] = true
+		roots = append(roots, root)
+	}
+	return roots
+}
 
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	return h.client.RegisterCapability(ctx, &lsp.RegistrationParams{
-		Registrations: []lsp.Registration{{
-			ID:              watchedFilesRegisterId,
-			Method:          "workspace/didChangeWatchedFiles",
-			RegisterOptions: opts,
-		}},
-	})
+func (h *Handler) reindexOpenDocuments(ctx context.Context, scope workspace.Scope) {
+	for _, uri := range h.documents.URIs() {
+		path, err := file.ToPath(uri)
+		if err != nil {
+			continue
+		}
+		text, ok := h.documents.Text(uri)
+		if !ok {
+			continue
+		}
+		h.schemaRegistry.Reindex(ctx, scope, path, text)
+	}
 }
 
 func (h *Handler) DidOpen(ctx context.Context, params *lsp.DidOpenTextDocumentParams) error {
+	h.docMu.Lock()
+	defer h.docMu.Unlock()
+
 	doc, err := h.documents.Open(params)
 	if err != nil {
 		return err
@@ -211,17 +345,23 @@ func (h *Handler) DidOpen(ctx context.Context, params *lsp.DidOpenTextDocumentPa
 		return nil
 	}
 
-	h.schemaRegistry.Reindex(ctx, h.scope, path, doc.Text())
+	h.schemaRegistry.Reindex(ctx, h.currentScope(), path, doc.Text())
 	return nil
 }
 
 func (h *Handler) DidChange(ctx context.Context, params *lsp.DidChangeTextDocumentParams) error {
-	if _, err := h.documents.Change(params); err != nil {
+	h.docMu.Lock()
+	_, err := h.documents.Change(params)
+	h.docMu.Unlock()
+	if err != nil {
 		return err
 	}
 
 	uri := params.TextDocument.URI
 	h.debouncer.Debounce(string(uri), reindexDelay, func() {
+		h.docMu.Lock()
+		defer h.docMu.Unlock()
+
 		path, err := file.ToPath(uri)
 		if err != nil {
 			h.log.ErrorContext(ctx, "Can't parse file path", "doc", uri, "error", err)
@@ -234,6 +374,8 @@ func (h *Handler) DidChange(ctx context.Context, params *lsp.DidChangeTextDocume
 		if !ok {
 			return
 		}
+		h.scopeMu.RLock()
+		defer h.scopeMu.RUnlock()
 		h.schemaRegistry.Reindex(ctx, h.scope, path, text)
 	})
 
@@ -241,6 +383,9 @@ func (h *Handler) DidChange(ctx context.Context, params *lsp.DidChangeTextDocume
 }
 
 func (h *Handler) DidClose(ctx context.Context, params *lsp.DidCloseTextDocumentParams) error {
+	h.docMu.Lock()
+	defer h.docMu.Unlock()
+
 	h.documents.Close(params)
 
 	uri := params.TextDocument.URI
@@ -250,12 +395,15 @@ func (h *Handler) DidClose(ctx context.Context, params *lsp.DidCloseTextDocument
 		h.log.ErrorContext(ctx, "Can't parse file path", "doc", uri, "error", err)
 		return nil
 	}
-	h.schemaRegistry.ReindexFile(ctx, h.scope, path)
+	h.schemaRegistry.ReindexFile(ctx, h.currentScope(), path)
 
 	return nil
 }
 
 func (h *Handler) DidSave(ctx context.Context, params *lsp.DidSaveTextDocumentParams) error {
+	h.docMu.Lock()
+	defer h.docMu.Unlock()
+
 	uri := params.TextDocument.URI
 	h.debouncer.Cancel(string(uri))
 
@@ -273,7 +421,7 @@ func (h *Handler) DidSave(ctx context.Context, params *lsp.DidSaveTextDocumentPa
 		}
 		text = *params.Text
 	}
-	h.schemaRegistry.Reindex(ctx, h.scope, path, text)
+	h.schemaRegistry.Reindex(ctx, h.currentScope(), path, text)
 
 	return nil
 }
@@ -298,6 +446,7 @@ func (h *Handler) Completion(ctx context.Context, params *lsp.CompletionParams) 
 }
 
 func (h *Handler) DidChangeWatchedFiles(ctx context.Context, params *lsp.DidChangeWatchedFilesParams) error {
+	scope := h.currentScope()
 	for _, c := range params.Changes {
 		path, err := file.ToPath(c.URI)
 		if err != nil {
@@ -313,7 +462,7 @@ func (h *Handler) DidChangeWatchedFiles(ctx context.Context, params *lsp.DidChan
 		if c.Type == lsp.FileDeleted {
 			h.schemaRegistry.Remove(ctx, path)
 		} else {
-			h.schemaRegistry.ReindexFile(ctx, h.scope, path)
+			h.schemaRegistry.ReindexFile(ctx, scope, path)
 		}
 	}
 	return nil

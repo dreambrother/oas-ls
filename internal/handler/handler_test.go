@@ -17,11 +17,13 @@ type FakeSchemaRegistry struct {
 	schemas    []workspace.Schema
 	IndexScope workspace.Scope
 	indexed    bool
+	indexCalls int
 }
 
-func (reg *FakeSchemaRegistry) IndexAsync(_ context.Context, scope workspace.Scope) {
+func (reg *FakeSchemaRegistry) Index(_ context.Context, scope workspace.Scope) {
 	reg.IndexScope = scope
 	reg.indexed = true
+	reg.indexCalls++
 }
 
 func (reg *FakeSchemaRegistry) Schemas() []workspace.Schema {
@@ -74,7 +76,7 @@ type recordingRegistry struct {
 	removedFiles   map[string]bool
 }
 
-func (reg *recordingRegistry) IndexAsync(context.Context, workspace.Scope) {}
+func (reg *recordingRegistry) Index(context.Context, workspace.Scope) {}
 
 func (reg *recordingRegistry) Schemas() []workspace.Schema { return nil }
 

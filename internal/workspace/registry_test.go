@@ -19,6 +19,13 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+func waitForRegistry(t *testing.T, registry *QueuedRegistry) {
+	t.Helper()
+	if err := registry.Wait(t.Context()); err != nil {
+		t.Fatalf("wait for registry: %v", err)
+	}
+}
+
 func TestIndex(t *testing.T) {
 	log := testutil.NewLogger(t)
 	registry := NewRegistry(
@@ -161,19 +168,48 @@ func TestIndex_StopsOnCancelledContext(t *testing.T) {
 		&testutil.FakeFileSource{SchemasByFiles: schemasByFiles},
 	)
 
+	registry.Index(t.Context(), NewScope(nil, nil))
+	before := len(registry.Schemas())
+	if before == 0 {
+		t.Fatal("initial index is empty")
+	}
+
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
+	registry.Index(ctx, NewScope(nil, nil))
 
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		registry.Index(ctx, NewScope(nil, nil))
-	}()
+	if got := len(registry.Schemas()); got != before {
+		t.Fatalf("cancelled scan changed schemas count: got %d, want %d", got, before)
+	}
+}
 
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Index() did not return after the context was cancelled")
+// panickingReadFileSource panics inside a collector goroutine, not in the
+// worker goroutine itself.
+type panickingReadFileSource struct{}
+
+func (panickingReadFileSource) IndexableFiles(context.Context, []string, []string) []string {
+	return []string{"/virtual/boom.yaml"}
+}
+
+func (panickingReadFileSource) ReadFile(string) ([]byte, error) {
+	panic("read boom")
+}
+
+func TestIndex_RecoversPanicInCollector(t *testing.T) {
+	logs := &syncBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	registry := NewRegistry(log, panickingReadFileSource{})
+	scope := NewScope(nil, nil)
+
+	registry.Index(t.Context(), scope)
+	registry.Reindex(t.Context(), scope, "/virtual/after.yaml", "After:\n  type: object\n")
+
+	if !strings.Contains(logs.String(), "panic during workspace indexing") {
+		t.Fatal("collector panic was not logged")
+	}
+	after := fileutil.CanonicalPath("/virtual/after.yaml")
+	if !containsType(after+"#/After", registry.Schemas()) {
+		t.Fatalf("worker did not continue after collector panic: %v", registry.Schemas())
 	}
 }
 
@@ -192,7 +228,7 @@ func (s *blockingFileSource) IndexableFiles(ctx context.Context, roots, excludeD
 	return s.FakeFileSource.IndexableFiles(ctx, roots, excludeDirs)
 }
 
-func TestIndexAsync_DoesNotBlockAndIndexesInBackground(t *testing.T) {
+func TestIndex_DoesNotBlockAndIndexesInBackground(t *testing.T) {
 	release := make(chan struct{})
 	source := &blockingFileSource{
 		SchemasByFiles: map[string][]string{
@@ -200,18 +236,18 @@ func TestIndexAsync_DoesNotBlockAndIndexesInBackground(t *testing.T) {
 		},
 		release: release,
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		registry.IndexAsync(t.Context(), NewScope(nil, nil))
+		registry.Index(t.Context(), NewScope(nil, nil))
 	}()
 
 	select {
 	case <-returned:
 	case <-time.After(5 * time.Second):
-		t.Fatal("IndexAsync() blocked on the workspace scan")
+		t.Fatal("Index() blocked on the workspace scan")
 	}
 
 	// The scan is still blocked, so nothing has been committed yet.
@@ -220,16 +256,17 @@ func TestIndexAsync_DoesNotBlockAndIndexesInBackground(t *testing.T) {
 	}
 
 	close(release)
+	waitForRegistry(t, registry)
 
 	wantFile := fileutil.CanonicalPath("/virtual/components.yaml")
-	eventually(t, func() bool {
-		return containsType(wantFile+"#/First", registry.Schemas()) &&
-			containsType(wantFile+"#/Second", registry.Schemas())
-	})
+	schemas := registry.Schemas()
+	if !containsType(wantFile+"#/First", schemas) || !containsType(wantFile+"#/Second", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
 // panickingFileSource fails the scan in a place that is not protected by the
-// normal error handling, so IndexAsync must contain it.
+// normal error handling, so Index must contain it.
 type panickingFileSource struct{}
 
 func (panickingFileSource) IndexableFiles(context.Context, []string, []string) []string {
@@ -257,31 +294,20 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
-func TestIndexAsync_RecoversPanic(t *testing.T) {
+func TestIndex_RecoversPanic(t *testing.T) {
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	registry := NewRegistry(log, panickingFileSource{})
+	registry := NewQueuedRegistry(NewRegistry(log, panickingFileSource{}))
 
-	registry.IndexAsync(t.Context(), NewScope(nil, nil))
+	registry.Index(t.Context(), NewScope(nil, nil))
+	waitForRegistry(t, registry)
 
-	eventually(t, func() bool {
-		return strings.Contains(logs.String(), "panic during workspace indexing")
-	})
+	if !strings.Contains(logs.String(), "panic during registry job") {
+		t.Fatal("panic was not logged")
+	}
 
 	if schemas := registry.Schemas(); len(schemas) != 0 {
 		t.Fatalf("schemas = %v after a panic, want none", schemas)
-	}
-}
-
-func eventually(t *testing.T, cond func() bool) {
-	t.Helper()
-
-	deadline := time.Now().Add(5 * time.Second)
-	for !cond() {
-		if time.Now().After(deadline) {
-			t.Fatal("condition was not met before the timeout")
-		}
-		time.Sleep(time.Millisecond)
 	}
 }
 

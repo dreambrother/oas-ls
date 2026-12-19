@@ -12,18 +12,43 @@ import (
 // roots and the directories excluded from indexing. The same scope is used for
 // the initial scan and for per-file reindexing, so both apply identical rules.
 type Scope struct {
-	roots       []string
-	excludeDirs []string // cleaned, relative to each root
-	excludedAbs []string // absolute excluded directories
+	roots             []string
+	excludeDirs       []string // cleaned, relative to each root
+	excludedAbs       []string // absolute excluded directories
+	indexWithoutRoots bool     // standalone mode: no workspace folders were configured
+}
+
+// CanonicalRoots returns the roots in canonical form, preserving their order
+// and removing duplicates.
+func CanonicalRoots(roots []string) []string {
+	canonical := make([]string, 0, len(roots))
+	seen := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		resolved := file.CanonicalDir(root)
+		if seen[resolved] {
+			continue
+		}
+		seen[resolved] = true
+		canonical = append(canonical, resolved)
+	}
+	return canonical
 }
 
 func NewScope(roots []string, excludeDirs []string) Scope {
+	return newScope(roots, excludeDirs, len(roots) == 0)
+}
+
+// NewStrictScope creates a scope that only indexes files under its roots. Unlike
+// NewScope, a scope with no roots indexes nothing. It is used when the last
+// workspace folder was removed.
+func NewStrictScope(roots []string, excludeDirs []string) Scope {
+	return newScope(roots, excludeDirs, false)
+}
+
+func newScope(roots []string, excludeDirs []string, indexWithoutRoots bool) Scope {
 	cleaned, _ := CleanExcludeDirs(excludeDirs)
 
-	canonicalRoots := make([]string, 0, len(roots))
-	for _, root := range roots {
-		canonicalRoots = append(canonicalRoots, file.CanonicalDir(root))
-	}
+	canonicalRoots := CanonicalRoots(roots)
 
 	excludedAbs := make([]string, 0, len(canonicalRoots)*len(cleaned))
 	for _, root := range canonicalRoots {
@@ -33,9 +58,10 @@ func NewScope(roots []string, excludeDirs []string) Scope {
 	}
 
 	return Scope{
-		roots:       canonicalRoots,
-		excludeDirs: cleaned,
-		excludedAbs: excludedAbs,
+		roots:             canonicalRoots,
+		excludeDirs:       cleaned,
+		excludedAbs:       excludedAbs,
+		indexWithoutRoots: indexWithoutRoots,
 	}
 }
 
@@ -52,16 +78,21 @@ func (s Scope) ExcludeDirs() []string {
 
 // Indexable reports whether path belongs to the index: it must have a
 // supported YAML extension, must live under one of the workspace roots and
-// must not be inside an excluded directory. When the scope has no roots (for
-// example, no workspace folders were opened), any YAML file is indexable so
-// opened documents still work.
+// must not be inside an excluded directory. When the scope was created with no
+// roots in standalone mode (for example, no workspace folders were opened), any
+// YAML file is indexable so opened documents still work. A strict scope without
+// roots indexes nothing.
 func (s Scope) Indexable(path string) bool {
 	if !shouldIndex(path) {
 		return false
 	}
 
 	canonical := file.CanonicalPath(path)
-	if len(s.roots) > 0 && !s.underRoot(canonical) {
+	if len(s.roots) > 0 {
+		if !s.underRoot(canonical) {
+			return false
+		}
+	} else if !s.indexWithoutRoots {
 		return false
 	}
 	for _, dir := range s.excludedAbs {

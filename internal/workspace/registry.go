@@ -33,11 +33,10 @@ type FileSource interface {
 }
 
 type Registry struct {
-	schemasByFile  map[string][]Schema
-	pendingSchemas map[string][]Schema // schemas indexed from buffers while main index is running
-	log            *slog.Logger
-	workspace      FileSource
-	mu             sync.RWMutex
+	schemasByFile map[string][]Schema
+	log           *slog.Logger
+	workspace     FileSource
+	mu            sync.RWMutex // protects schemasByFile
 }
 
 func NewRegistry(log *slog.Logger, workspace FileSource) *Registry {
@@ -51,35 +50,21 @@ func NewRegistry(log *slog.Logger, workspace FileSource) *Registry {
 func (reg *Registry) Schemas() []Schema {
 	reg.mu.RLock()
 	defer reg.mu.RUnlock()
-	cap := 0
-	for _, schemas := range reg.schemasByFile {
-		cap += len(schemas)
-	}
-	res := make([]Schema, 0, cap)
+	res := make([]Schema, 0, reg.schemaCountLocked())
 	for _, schemas := range reg.schemasByFile {
 		res = append(res, schemas...)
 	}
 	return res
 }
 
-func (reg *Registry) IndexAsync(ctx context.Context, scope Scope) {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	reg.pendingSchemas = make(map[string][]Schema)
-
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				reg.log.ErrorContext(ctx, "panic during workspace indexing", "panic", r)
-				reg.mu.Lock()
-				defer reg.mu.Unlock()
-				// cleanup pendingSchemas
-				maps.Copy(reg.schemasByFile, reg.pendingSchemas)
-				reg.pendingSchemas = nil
-			}
-		}()
-		reg.Index(ctx, scope)
-	}()
+// schemaCountLocked returns the total number of schemas across all files.
+// The caller must hold reg.mu.
+func (reg *Registry) schemaCountLocked() int {
+	count := 0
+	for _, schemas := range reg.schemasByFile {
+		count += len(schemas)
+	}
+	return count
 }
 
 // Index builds the schema index for the given scope. It is best effort:
@@ -91,17 +76,21 @@ func (reg *Registry) Index(ctx context.Context, scope Scope) {
 	log.DebugContext(ctx, "start", "count", len(toIndex))
 
 	schemas := reg.collectSchemas(ctx, log, toIndex)
+	if ctx.Err() != nil {
+		log.DebugContext(ctx, "skip commit for cancelled scan", "error", ctx.Err())
+		return
+	}
 	reg.mu.Lock()
+	// A full rescan replaces the map; files unreadable at scan time are
+	// omitted until reindexed by a later event.
 	reg.schemasByFile = schemas
-	maps.Copy(reg.schemasByFile, reg.pendingSchemas)
-	reg.pendingSchemas = nil
+	schemasCount := reg.schemaCountLocked()
 	reg.mu.Unlock()
 
-	log.DebugContext(ctx, "finish", "schemas count", len(reg.Schemas()), "duration", time.Since(start))
+	log.DebugContext(ctx, "finish", "schemas count", schemasCount, "duration", time.Since(start))
 }
 
 func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text string) {
-	start := time.Now()
 	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "reindex opened file", "file", path)
 	if !scope.Indexable(path) {
@@ -109,16 +98,13 @@ func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text
 		return
 	}
 
+	start := time.Now()
 	log.DebugContext(ctx, "start")
 
 	schemas, ok := collectSchemasFromBuf(ctx, log, path, []byte(text))
 	if ok {
 		reg.mu.Lock()
-		if reg.pendingSchemas != nil {
-			reg.pendingSchemas[path] = schemas
-		} else {
-			reg.schemasByFile[path] = schemas
-		}
+		reg.schemasByFile[path] = schemas
 		reg.mu.Unlock()
 	}
 
@@ -126,7 +112,6 @@ func (reg *Registry) Reindex(ctx context.Context, scope Scope, path string, text
 }
 
 func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) {
-	start := time.Now()
 	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "reindex file", "file", path)
 	if !scope.Indexable(path) {
@@ -134,17 +119,13 @@ func (reg *Registry) ReindexFile(ctx context.Context, scope Scope, path string) 
 		return
 	}
 
+	start := time.Now()
 	log.DebugContext(ctx, "start")
 
 	schemas, ok := reg.collectSchemasFromFile(ctx, log, path)
 	if ok {
 		reg.mu.Lock()
-		if reg.pendingSchemas != nil {
-			if len(schemas) == 0 {
-				schemas = []Schema{}
-			}
-			reg.pendingSchemas[path] = schemas
-		} else if len(schemas) == 0 {
+		if len(schemas) == 0 {
 			delete(reg.schemasByFile, path)
 		} else {
 			reg.schemasByFile[path] = schemas
@@ -170,11 +151,7 @@ func (reg *Registry) collectSchemas(
 	for range wCount {
 		wg.Go(func() {
 			for c := range q {
-				select {
-				case res <- reg.collectSchemasFromChunk(ctx, log, c):
-				case <-ctx.Done():
-					return
-				}
+				reg.sendChunk(ctx, log, c, res)
 			}
 		})
 	}
@@ -194,6 +171,23 @@ func (reg *Registry) collectSchemas(
 		maps.Copy(schemasByFile, r)
 	}
 	return schemasByFile
+}
+
+func (reg *Registry) sendChunk(
+	ctx context.Context,
+	log *slog.Logger,
+	chunk []string,
+	res chan<- map[string][]Schema,
+) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.ErrorContext(ctx, "panic during workspace indexing", "panic", r)
+		}
+	}()
+	select {
+	case res <- reg.collectSchemasFromChunk(ctx, log, chunk):
+	case <-ctx.Done():
+	}
 }
 
 func (reg *Registry) collectSchemasFromChunk(
@@ -317,14 +311,9 @@ func (reg *Registry) Remove(ctx context.Context, path string) {
 	start := time.Now()
 	path = file.CanonicalPath(path)
 	log := reg.log.With("operation", "remove file from index", "file", path)
-
 	log.DebugContext(ctx, "start")
 	reg.mu.Lock()
-	if reg.pendingSchemas != nil {
-		reg.pendingSchemas[path] = []Schema{}
-	} else {
-		delete(reg.schemasByFile, path)
-	}
+	delete(reg.schemasByFile, path)
 	reg.mu.Unlock()
 	log.DebugContext(ctx, "finish", "duration", time.Since(start))
 }

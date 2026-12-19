@@ -43,6 +43,7 @@ type snapshotFileSource struct {
 
 	mu       sync.Mutex
 	scanning bool
+	scanLeft int
 }
 
 func (s *snapshotFileSource) IndexableFiles(ctx context.Context, _ []string, _ []string) []string {
@@ -55,6 +56,7 @@ func (s *snapshotFileSource) IndexableFiles(ctx context.Context, _ []string, _ [
 
 	s.mu.Lock()
 	s.scanning = true
+	s.scanLeft = len(s.scanFiles)
 	s.mu.Unlock()
 
 	files := make([]string, 0, len(s.scanFiles))
@@ -69,6 +71,12 @@ func (s *snapshotFileSource) ReadFile(path string) ([]byte, error) {
 	files := s.liveFiles
 	if s.scanning {
 		files = s.scanFiles
+		if _, ok := s.scanFiles[path]; ok {
+			s.scanLeft--
+			if s.scanLeft <= 0 {
+				s.scanning = false
+			}
+		}
 	}
 	s.mu.Unlock()
 
@@ -76,7 +84,7 @@ func (s *snapshotFileSource) ReadFile(path string) ([]byte, error) {
 	return fake.ReadFile(path)
 }
 
-// panickingAfterReleaseSource lets a test make pending changes and only then
+// panickingAfterReleaseSource lets a test queue changes and only then
 // fail the workspace scan.
 type panickingAfterReleaseSource struct {
 	started chan struct{}
@@ -106,7 +114,7 @@ func waitForSignal(t *testing.T, ch <-chan struct{}, message string) {
 	}
 }
 
-func TestIndexAsync_ReindexDuringIndexIsPreserved(t *testing.T) {
+func TestIndex_ReindexDuringIndexIsPreserved(t *testing.T) {
 	source := &gatedFileSource{
 		SchemasByFiles: map[string][]string{
 			"/virtual/components.yaml": {"Disk"},
@@ -114,10 +122,10 @@ func TestIndexAsync_ReindexDuringIndexIsPreserved(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	// Reindex replaces an indexed file and adds a new one while the scan is
@@ -125,18 +133,19 @@ func TestIndexAsync_ReindexDuringIndexIsPreserved(t *testing.T) {
 	registry.Reindex(t.Context(), scope, "/virtual/components.yaml", "Buffer:\n  type: object\n")
 	registry.Reindex(t.Context(), scope, "/virtual/opened.yaml", "Opened:\n  type: object\n")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	components := fileutil.CanonicalPath("/virtual/components.yaml")
 	opened := fileutil.CanonicalPath("/virtual/opened.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(components+"#/Buffer", schemas) &&
-			!containsType(components+"#/Disk", schemas) &&
-			containsType(opened+"#/Opened", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(components+"#/Buffer", schemas) ||
+		containsType(components+"#/Disk", schemas) ||
+		!containsType(opened+"#/Opened", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_ReindexClearsFileDuringIndex(t *testing.T) {
+func TestIndex_ReindexClearsFileDuringIndex(t *testing.T) {
 	source := &gatedFileSource{
 		SchemasByFiles: map[string][]string{
 			"/virtual/components.yaml": {"Disk"},
@@ -145,26 +154,26 @@ func TestIndexAsync_ReindexClearsFileDuringIndex(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	// A valid mapping without schemas removes the file's previous entries.
 	registry.Reindex(t.Context(), scope, "/virtual/components.yaml", "foo: bar\n")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	components := fileutil.CanonicalPath("/virtual/components.yaml")
 	kept := fileutil.CanonicalPath("/virtual/kept.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(kept+"#/Kept", schemas) &&
-			!containsType(components+"#/Disk", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(kept+"#/Kept", schemas) || containsType(components+"#/Disk", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_UnparsableReindexDuringIndexKeepsScannedSchemas(t *testing.T) {
+func TestIndex_UnparsableReindexDuringIndexKeepsScannedSchemas(t *testing.T) {
 	source := &gatedFileSource{
 		SchemasByFiles: map[string][]string{
 			"/virtual/components.yaml": {"Disk"},
@@ -172,25 +181,27 @@ func TestIndexAsync_UnparsableReindexDuringIndexKeepsScannedSchemas(t *testing.T
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	registry.Reindex(t.Context(), scope, "/virtual/components.yaml", "Broken:\ntype\n")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	components := fileutil.CanonicalPath("/virtual/components.yaml")
-	eventually(t, func() bool {
-		return containsType(components+"#/Disk", registry.Schemas())
-	})
-	if containsType(components+"#/Broken", registry.Schemas()) {
-		t.Errorf("unparsable buffer was indexed: %v", registry.Schemas())
+	schemas := registry.Schemas()
+	if !containsType(components+"#/Disk", schemas) {
+		t.Fatalf("scanned schemas were lost: %v", schemas)
+	}
+	if containsType(components+"#/Broken", schemas) {
+		t.Errorf("unparsable buffer was indexed: %v", schemas)
 	}
 }
 
-func TestIndexAsync_UnparsableReindexKeepsPendingChange(t *testing.T) {
+func TestIndex_UnparsableReindexKeepsPreviousBuffer(t *testing.T) {
 	source := &gatedFileSource{
 		SchemasByFiles: map[string][]string{
 			"/virtual/components.yaml": {"Disk"},
@@ -198,25 +209,25 @@ func TestIndexAsync_UnparsableReindexKeepsPendingChange(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	registry.Reindex(t.Context(), scope, "/virtual/components.yaml", "Buffer:\n  type: object\n")
 	registry.Reindex(t.Context(), scope, "/virtual/components.yaml", "Broken:\ntype\n")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	components := fileutil.CanonicalPath("/virtual/components.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(components+"#/Buffer", schemas) &&
-			!containsType(components+"#/Disk", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(components+"#/Buffer", schemas) || containsType(components+"#/Disk", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_RemoveDuringIndexIsPreserved(t *testing.T) {
+func TestIndex_RemoveDuringIndexIsPreserved(t *testing.T) {
 	source := &gatedFileSource{
 		SchemasByFiles: map[string][]string{
 			"/virtual/removed.yaml": {"Removed"},
@@ -225,25 +236,25 @@ func TestIndexAsync_RemoveDuringIndexIsPreserved(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	registry.Remove(t.Context(), "/virtual/removed.yaml")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	removed := fileutil.CanonicalPath("/virtual/removed.yaml")
 	kept := fileutil.CanonicalPath("/virtual/kept.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(kept+"#/Kept", schemas) &&
-			!containsType(removed+"#/Removed", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(kept+"#/Kept", schemas) || containsType(removed+"#/Removed", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_RemoveThenReindexDuringIndexUsesLastWrite(t *testing.T) {
+func TestIndex_RemoveThenReindexDuringIndexUsesLastWrite(t *testing.T) {
 	source := &gatedFileSource{
 		SchemasByFiles: map[string][]string{
 			"/virtual/components.yaml": {"Disk"},
@@ -252,27 +263,28 @@ func TestIndexAsync_RemoveThenReindexDuringIndexUsesLastWrite(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	registry.Remove(t.Context(), "/virtual/components.yaml")
 	registry.Reindex(t.Context(), scope, "/virtual/components.yaml", "Buffer:\n  type: object\n")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	components := fileutil.CanonicalPath("/virtual/components.yaml")
 	kept := fileutil.CanonicalPath("/virtual/kept.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(kept+"#/Kept", schemas) &&
-			containsType(components+"#/Buffer", schemas) &&
-			!containsType(components+"#/Disk", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(kept+"#/Kept", schemas) ||
+		!containsType(components+"#/Buffer", schemas) ||
+		containsType(components+"#/Disk", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_ReindexFileDuringIndexIsPreserved(t *testing.T) {
+func TestIndex_ReindexFileDuringIndexIsPreserved(t *testing.T) {
 	source := &snapshotFileSource{
 		scanFiles: map[string][]string{
 			"/virtual/components.yaml": {"Disk"},
@@ -285,26 +297,27 @@ func TestIndexAsync_ReindexFileDuringIndexIsPreserved(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	registry.ReindexFile(t.Context(), scope, "/virtual/components.yaml")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	components := fileutil.CanonicalPath("/virtual/components.yaml")
 	kept := fileutil.CanonicalPath("/virtual/kept.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(kept+"#/Kept", schemas) &&
-			containsType(components+"#/Updated", schemas) &&
-			!containsType(components+"#/Disk", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(kept+"#/Kept", schemas) ||
+		!containsType(components+"#/Updated", schemas) ||
+		containsType(components+"#/Disk", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_ReindexFileRemovalDuringIndexIsPreserved(t *testing.T) {
+func TestIndex_ReindexFileRemovalDuringIndexIsPreserved(t *testing.T) {
 	source := &snapshotFileSource{
 		scanFiles: map[string][]string{
 			"/virtual/removed.yaml": {"Removed"},
@@ -316,58 +329,59 @@ func TestIndexAsync_ReindexFileRemovalDuringIndexIsPreserved(t *testing.T) {
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	registry.ReindexFile(t.Context(), scope, "/virtual/removed.yaml")
 	close(source.release)
+	waitForRegistry(t, registry)
 
 	removed := fileutil.CanonicalPath("/virtual/removed.yaml")
 	kept := fileutil.CanonicalPath("/virtual/kept.yaml")
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		return containsType(kept+"#/Kept", schemas) &&
-			!containsType(removed+"#/Removed", schemas)
-	})
+	schemas := registry.Schemas()
+	if !containsType(kept+"#/Kept", schemas) || containsType(removed+"#/Removed", schemas) {
+		t.Fatalf("unexpected schemas: %v", schemas)
+	}
 }
 
-func TestIndexAsync_PanicClearsPendingState(t *testing.T) {
+func TestIndex_PanicKeepsWorkerAlive(t *testing.T) {
 	logs := &syncBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	source := &panickingAfterReleaseSource{
 		started: make(chan struct{}),
 		release: make(chan struct{}),
 	}
-	registry := NewRegistry(log, source)
+	registry := NewQueuedRegistry(NewRegistry(log, source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 	registry.Reindex(t.Context(), scope, "/virtual/opened.yaml", "Opened:\n  type: object\n")
 	close(source.release)
+	waitForRegistry(t, registry)
 
-	eventually(t, func() bool {
-		return strings.Contains(logs.String(), "panic during workspace indexing")
-	})
+	if !strings.Contains(logs.String(), "panic during registry job") {
+		t.Fatal("panic was not logged")
+	}
 
-	// Pending changes must survive the failed scan, and pending state must not
-	// stay stuck, otherwise every later update is written to a map that is
-	// never committed.
+	// Updates queued after the failed scan must still be applied, and later
+	// operations must continue to work.
 	opened := fileutil.CanonicalPath("/virtual/opened.yaml")
 	if !containsType(opened+"#/Opened", registry.Schemas()) {
-		t.Fatalf("pending change was lost after panic: %v", registry.Schemas())
+		t.Fatalf("update was lost after panic: %v", registry.Schemas())
 	}
 	registry.Reindex(t.Context(), scope, "/virtual/after.yaml", "After:\n  type: object\n")
+	waitForRegistry(t, registry)
 	after := fileutil.CanonicalPath("/virtual/after.yaml")
 	if !containsType(after+"#/After", registry.Schemas()) {
 		t.Fatalf("reindex after panic was not visible: %v", registry.Schemas())
 	}
 }
 
-func TestIndexAsync_ConcurrentPendingUpdatesDuringIndex(t *testing.T) {
+func TestIndex_ConcurrentUpdatesDuringIndex(t *testing.T) {
 	const filesCount = 50
 
 	files := make(map[string][]string, filesCount)
@@ -379,10 +393,10 @@ func TestIndexAsync_ConcurrentPendingUpdatesDuringIndex(t *testing.T) {
 		started:        make(chan struct{}),
 		release:        make(chan struct{}),
 	}
-	registry := NewRegistry(testutil.NewLogger(t), source)
+	registry := NewQueuedRegistry(NewRegistry(testutil.NewLogger(t), source))
 	scope := NewScope(nil, nil)
 
-	registry.IndexAsync(t.Context(), scope)
+	registry.Index(t.Context(), scope)
 	waitForSignal(t, source.started, "workspace scan did not start")
 
 	var wg sync.WaitGroup
@@ -394,18 +408,16 @@ func TestIndexAsync_ConcurrentPendingUpdatesDuringIndex(t *testing.T) {
 	}
 	wg.Wait()
 	close(source.release)
+	waitForRegistry(t, registry)
 
-	eventually(t, func() bool {
-		schemas := registry.Schemas()
-		if len(schemas) != filesCount {
-			return false
+	schemas := registry.Schemas()
+	if len(schemas) != filesCount {
+		t.Fatalf("unexpected schemas count: %v", schemas)
+	}
+	for i := range filesCount {
+		path := fileutil.CanonicalPath("/virtual/f-" + strconv.Itoa(i) + ".yaml")
+		if !containsType(path+"#/Buffer"+strconv.Itoa(i), schemas) {
+			t.Fatalf("missing buffer schema for %s: %v", path, schemas)
 		}
-		for i := range filesCount {
-			path := fileutil.CanonicalPath("/virtual/f-" + strconv.Itoa(i) + ".yaml")
-			if !containsType(path+"#/Buffer"+strconv.Itoa(i), schemas) {
-				return false
-			}
-		}
-		return true
-	})
+	}
 }

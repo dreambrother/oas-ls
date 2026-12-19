@@ -6,7 +6,7 @@ A language server (LSP) for OpenAPI specs, written in Go.
 
 ## Supported formats
 
-Only **YAML** specs are supported so far (`.yaml`, `.yml`).
+Only **YAML** specs are supported so far (`.yaml`, `.yml`, `.YAML`, `.YML`).
 
 ## Features
 
@@ -55,9 +55,17 @@ In Zed, pass it as the language server's `initialization_options`:
 }
 ```
 
-Only `*.yaml` and `*.yml` files are indexed anyway, so exclusions mainly reduce
-scan time. The index is built once at `initialize`; restart the server after
-changing the options.
+Only YAML files (`.yaml`, `.yml`, `.YAML`, `.YML`) are indexed anyway, so
+exclusions mainly reduce scan time. The exclude list is read from
+`initializationOptions` at `initialize`, so restart the server after changing it.
+
+Workspace folders can be added or removed at runtime
+(`workspace/didChangeWorkspaceFolders`): the workspace index is rebuilt for the
+new set of roots, and file watchers are re-registered for the updated set of
+folders when the client supports dynamic watched-file registration. `excludeDirs`
+applies to every workspace root, including roots added later. Opening a workspace
+without folders indexes open documents in standalone mode; removing the last
+folder drops its files from the index and stops indexing them.
 
 ### `OAS_LS_LOG_LEVEL`
 
@@ -82,6 +90,12 @@ the binary is resolved from `PATH`):
 ```
 
 ## Known limitations
+
+### Indexing
+
+- **Asynchronous indexing.** Workspace scans run in the background. While a scan
+is in progress, completions may be based on the previously indexed state until
+the scan finishes.
 
 ### Go to definition
 

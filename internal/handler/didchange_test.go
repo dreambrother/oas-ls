@@ -44,6 +44,42 @@ func (d *firstCallDebouncer) fire() {
 	}
 }
 
+func TestDidChange_CallbackAfterCloseDoesNotReindex(t *testing.T) {
+	store := document.NewStore()
+	uri := lsp.DocumentURI("file:///tmp/schema.yaml")
+	openDocument(t, store, uri, "First:\n  type: object\n")
+
+	registry := &recordingRegistry{}
+	debouncer := &firstCallDebouncer{}
+	h := NewHandler(testutil.NewLogger(t), registry, store, debouncer)
+	ctx := context.Background()
+
+	err := h.DidChange(ctx, &lsp.DidChangeTextDocumentParams{
+		TextDocument: lsp.VersionedTextDocumentIdentifier{
+			TextDocumentIdentifier: lsp.TextDocumentIdentifier{URI: uri},
+			Version:                2,
+		},
+		ContentChanges: []lsp.TextDocumentContentChangeEvent{{Text: "Second:\n  type: object\n"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.DidClose(ctx, closeParams(uri)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The callback was captured before close and may already be running when
+	// close arrives; it must not reindex the closed buffer.
+	debouncer.fire()
+
+	if _, ok := registry.reindexedText("/tmp/schema.yaml"); ok {
+		t.Fatal("closed buffer was reindexed by a debounced callback")
+	}
+	if !registry.reindexedFromDisk("/tmp/schema.yaml") {
+		t.Fatal("DidClose did not reindex the file from disk")
+	}
+}
+
 func TestDidChange_ReindexesLatestText(t *testing.T) {
 	store := document.NewStore()
 	uri := lsp.DocumentURI("file:///tmp/schema.yaml")

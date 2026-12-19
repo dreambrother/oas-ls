@@ -85,13 +85,14 @@ func TestDidOpen_NonFileURI(t *testing.T) {
 }
 
 func TestDidOpen_ReplacesDiskIndexWithBuffer(t *testing.T) {
-	h := newCompletionTestServer(t)
+	h, registry := newCompletionTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
 	content := "OnlyInBuffer:\n  type: object\n"
 
 	if err := h.DidOpen(uri, "yaml", content); err != nil {
 		t.Fatalf("didOpen: %v", err)
 	}
+	syncRegistry(t, h, registry, uri)
 
 	items := completionItems(t, h, uri, 0, 0)
 	byLabel := make(map[string]lsp.CompletionItem, len(items))

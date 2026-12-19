@@ -46,6 +46,13 @@ func TestScope_Indexable_NoRoots(t *testing.T) {
 	}
 }
 
+func TestScope_StrictWithoutRoots(t *testing.T) {
+	scope := NewStrictScope(nil, nil)
+	if scope.Indexable(filepath.Join(t.TempDir(), "schema.yaml")) {
+		t.Error("a strict scope without roots must not index any file")
+	}
+}
+
 func TestScope_Indexable_SymlinkedRoot(t *testing.T) {
 	realRoot := fileutil.CanonicalDir(t.TempDir())
 	alias := filepath.Join(fileutil.CanonicalDir(t.TempDir()), "alias")

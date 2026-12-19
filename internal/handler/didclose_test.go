@@ -138,13 +138,14 @@ func TestDidClose_NonFileURI(t *testing.T) {
 // shadows the on-disk version, and closing the document makes the registry fall
 // back to the file contents again.
 func TestDidClose_RestoresDiskContent(t *testing.T) {
-	h := newCompletionTestServer(t)
+	h, registry := newCompletionTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
 	content := "OnlyInBuffer:\n  type: object\n"
 
 	if err := h.DidOpen(uri, "yaml", content); err != nil {
 		t.Fatalf("didOpen: %v", err)
 	}
+	syncRegistry(t, h, registry, uri)
 
 	byLabel := completionByLabel(t, h, uri)
 	if _, ok := byLabel["OnlyInBuffer"]; !ok {
@@ -154,6 +155,7 @@ func TestDidClose_RestoresDiskContent(t *testing.T) {
 	if err := h.DidClose(uri); err != nil {
 		t.Fatalf("didClose: %v", err)
 	}
+	syncRegistry(t, h, registry, uri)
 
 	byLabel = completionByLabel(t, h, uri)
 	if _, ok := byLabel["OnlyInBuffer"]; ok {
