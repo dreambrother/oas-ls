@@ -1,6 +1,6 @@
 module github.com/dreambrother/oas-ls
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/owenrumney/go-lsp v0.2.5
