@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
@@ -87,6 +88,11 @@ func TestDidOpen_NonFileURI(t *testing.T) {
 func TestDidOpen_ReplacesDiskIndexWithBuffer(t *testing.T) {
 	h, registry := newIndexedTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
+	path, err := file.ToPath(uri)
+	if err != nil {
+		t.Fatalf("uri to path: %v", err)
+	}
+	path = file.CanonicalPath(path)
 	content := "OnlyInBuffer:\n  type: object\n"
 
 	if err := h.DidOpen(uri, "yaml", content); err != nil {
@@ -94,25 +100,16 @@ func TestDidOpen_ReplacesDiskIndexWithBuffer(t *testing.T) {
 	}
 	syncRegistry(t, h, registry, uri)
 
-	items := completionItems(t, h, uri, 0, 0)
-	byLabel := make(map[string]lsp.CompletionItem, len(items))
-	for _, item := range items {
-		byLabel[item.Label] = item
-	}
-
-	item, ok := byLabel["OnlyInBuffer"]
-	if !ok {
-		t.Fatalf("completion %q not found in %v", "OnlyInBuffer", labelsOf(items))
-	}
-	if want := "#/OnlyInBuffer"; item.InsertText != want {
-		t.Errorf("InsertText = %q, want %q", item.InsertText, want)
+	schemas := registry.Schemas()
+	if !hasSchema(schemas, path, "OnlyInBuffer") {
+		t.Fatalf("schema %q not found in %v", "OnlyInBuffer", schemas)
 	}
 
 	// Schemas from the on-disk version must be gone: the open buffer replaced
 	// them.
 	for _, stale := range []string{"CreateRequest", "CreateResult", "SomeType"} {
-		if _, ok := byLabel[stale]; ok {
-			t.Errorf("completion %q from the on-disk version is still present", stale)
+		if hasSchema(schemas, path, stale) {
+			t.Errorf("schema %q from the on-disk version is still present", stale)
 		}
 	}
 }

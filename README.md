@@ -119,8 +119,13 @@ decoded.
 
 ### Completions
 
-- **No context awareness.** All indexed schemas are offered anywhere in a YAML
-document, not only inside a `$ref` value.
+- **Only inside a quoted `$ref` value.** Completions are offered only when the
+  text before the cursor on the current line is `$ref: "` or `$ref: '` (with
+  optional indentation, a sequence dash `- `, and a simple flow mapping
+  start `{ ` or `, `). The line is checked lexically without parsing YAML, so
+  comments, quoted keys such as `"$ref":`, block scalars, and multi-line quoted
+  values are not recognized. A closing quote after the cursor (for example, an
+  auto-inserted pair) does not prevent completion.
 - **Insertion relies on the editor's word range.** The server does not send
 `textEdit`, so the client decides what to replace. Editing in the middle of an
 existing `$ref` value may leave a trailing fragment, and unquoted values are not

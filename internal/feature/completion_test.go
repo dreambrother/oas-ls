@@ -10,7 +10,9 @@ import (
 
 	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
+	"github.com/dreambrother/oas-ls/internal/textpos"
 	"github.com/dreambrother/oas-ls/internal/workspace"
+	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
 )
 
@@ -38,10 +40,12 @@ func TestCompletion(t *testing.T) {
 		},
 	}
 
+	doc := testDocument(t, "file:///test.yml", `$ref: "`)
 	completions := Completion(
 		t.Context(),
 		testutil.NewLogger(t),
-		"file:///test.yml",
+		doc,
+		completionParams(doc, 0, 7),
 		schemas,
 	)
 
@@ -63,10 +67,12 @@ func TestCompletion_SymlinkedBasePath(t *testing.T) {
 		File:    filepath.Join(realRoot, "components.yaml"),
 		Pointer: "DataContainer",
 	}
+	doc := testDocument(t, file.ToDocumentURI(filepath.Join(alias, "api.yaml")), `$ref: "`)
 	completions := Completion(
 		t.Context(),
 		testutil.NewLogger(t),
-		file.ToDocumentURI(filepath.Join(alias, "api.yaml")),
+		doc,
+		completionParams(doc, 0, 7),
 		[]workspace.Schema{schema},
 	)
 
@@ -81,10 +87,12 @@ func TestCompletion_CurrentPathIsConsidered(t *testing.T) {
 	}
 	schemas := []workspace.Schema{schema}
 
+	doc := testDocument(t, "file:///components/data.yml", `$ref: "`)
 	completions := Completion(
 		t.Context(),
 		testutil.NewLogger(t),
-		"file:///components/data.yml",
+		doc,
+		completionParams(doc, 0, 7),
 		schemas,
 	)
 
@@ -112,8 +120,9 @@ func TestCompletion_SortedAndRanked(t *testing.T) {
 			Pointer: "Alpha",
 		},
 	}
+	doc := testDocument(t, "file:///components/local.yml", `$ref: "`)
 	newList := func() *lsp.CompletionList {
-		return Completion(t.Context(), testutil.NewLogger(t), "file:///components/local.yml", schemas)
+		return Completion(t.Context(), testutil.NewLogger(t), doc, completionParams(doc, 0, 7), schemas)
 	}
 
 	first, second := newList(), newList()
@@ -172,6 +181,136 @@ func expectCompletion(
 		return
 	}
 	t.Errorf("completion %q not found in %v", wantInsertText, completions)
+}
+
+func testDocument(t *testing.T, uri lsp.DocumentURI, text string) *document.Document {
+	t.Helper()
+	doc, err := document.NewStore().Open(&lsp.DidOpenTextDocumentParams{
+		TextDocument: lsp.TextDocumentItem{URI: uri, LanguageID: "yaml", Version: 1, Text: text},
+	})
+	if err != nil {
+		t.Fatalf("open document: %v", err)
+	}
+	return doc
+}
+
+func completionParams(doc *document.Document, line, character int) *lsp.CompletionParams {
+	return &lsp.CompletionParams{
+		TextDocumentPositionParams: lsp.TextDocumentPositionParams{
+			TextDocument: lsp.TextDocumentIdentifier{URI: doc.URI()},
+			Position:     lsp.Position{Line: line, Character: character},
+		},
+	}
+}
+
+// splitCursor splits a test line on the | cursor marker and returns the line
+// without the marker plus the UTF-16 column of the cursor.
+func splitCursor(t *testing.T, marked string) (line string, character int) {
+	t.Helper()
+	before, after, ok := strings.Cut(marked, "|")
+	if !ok {
+		t.Fatalf("no cursor marker in %q", marked)
+	}
+	if strings.Contains(after, "|") {
+		t.Fatalf("multiple cursor markers in %q", marked)
+	}
+	return before + after, textpos.UTF16Len(before)
+}
+
+func TestInRefValue(t *testing.T) {
+	tests := []struct {
+		name   string
+		marked string
+		want   bool
+	}{
+		{"after opening double quote", `$ref: "|`, true},
+		{"after opening single quote", `$ref: '|`, true},
+		{"between auto-closed quotes", `$ref: "|"`, true},
+		{"inside value before closing quote", `$ref: "#/Foo|"`, true},
+		{"unclosed value", `$ref: "#/components/schemas/Sea|`, true},
+		{"indented", `  $ref:   "|`, true},
+		{"sequence item", `- $ref: "|`, true},
+		{"flow mapping", `{ $ref: "|`, true},
+		{"flow mapping after comma", `, $ref: "|`, true},
+		{"unicode prefix", `$ref: "😀|`, true},
+		{"unicode before closing quote", `$ref: "😀|"`, true},
+		{"unicode after closing quote", `$ref: "😀"|`, false},
+		{"escaped double quote", `$ref: "a\"|`, true},
+		{"escaped backslashes before closing quote", `$ref: "a\\"|`, false},
+		{"escaped backslashes before escaped quote", `$ref: "a\\\"|`, true},
+		{"escaped single quote", `$ref: 'it''s|`, true},
+		{"before key", `|$ref: "`, false},
+		{"before opening quote", `$ref: |"`, false},
+		{"after closing quote", `$ref: "#/Foo"|`, false},
+		{"after closing quote and comment", `$ref: "#/Foo"| # comment`, false},
+		{"after value in description", `description: "$ref: "|`, false},
+		{"inside description with ref text", `description: "$ref: |"`, false},
+		{"comment line", `# $ref: "|`, false},
+		{"key without dollar", `ref: "|`, false},
+		{"quoted key", `"$ref": "|`, false},
+		{"plain scalar", `$ref: |`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line, character := splitCursor(t, tt.marked)
+			if got := inRefValue(line, character); got != tt.want {
+				t.Errorf("inRefValue(%q, %d) = %v, want %v", line, character, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCompletion_OutsideRefValue(t *testing.T) {
+	schemas := []workspace.Schema{{Name: "TypeOne", File: "/api.yml", Pointer: "TypeOne"}}
+	tests := []struct {
+		name   string
+		marked string
+	}{
+		{"plain yaml", `type: |object`},
+		{"description with ref text", `description: "$ref: |"`},
+		{"after closing quote", `$ref: "#/TypeOne"|`},
+		{"without dollar", `ref: "|`},
+		{"comment", `# $ref: "|`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			line, character := splitCursor(t, tt.marked)
+			doc := testDocument(t, "file:///api.yml", line)
+			completions := Completion(
+				t.Context(),
+				testutil.NewLogger(t),
+				doc,
+				completionParams(doc, 0, character),
+				schemas,
+			)
+			if completions.Items == nil {
+				t.Fatal("expected non-nil items so JSON encodes an empty array")
+			}
+			if len(completions.Items) != 0 {
+				t.Errorf("expected no completions, got %v", labels(completions))
+			}
+		})
+	}
+}
+
+func TestCompletion_LineOutOfRange(t *testing.T) {
+	schemas := []workspace.Schema{{Name: "TypeOne", File: "/api.yml", Pointer: "TypeOne"}}
+	doc := testDocument(t, "file:///api.yml", `$ref: "`)
+
+	completions := Completion(
+		t.Context(),
+		testutil.NewLogger(t),
+		doc,
+		completionParams(doc, 1, 7),
+		schemas,
+	)
+
+	if completions.Items == nil {
+		t.Fatal("expected non-nil items")
+	}
+	if len(completions.Items) != 0 {
+		t.Errorf("expected no completions, got %v", labels(completions))
+	}
 }
 
 func sortTexts(list *lsp.CompletionList) []string {

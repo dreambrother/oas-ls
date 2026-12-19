@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
@@ -115,13 +116,18 @@ func TestDidChangeWatchedFiles_ContinuesAfterInvalidURI(t *testing.T) {
 func TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer(t *testing.T) {
 	h, registry := newIndexedTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
+	path, err := file.ToPath(uri)
+	if err != nil {
+		t.Fatalf("uri to path: %v", err)
+	}
+	path = file.CanonicalPath(path)
 	content := "OnlyInBuffer:\n  type: object\n"
 
 	if err := h.DidOpen(uri, "yaml", content); err != nil {
 		t.Fatalf("didOpen: %v", err)
 	}
 
-	err := h.DidChangeWatchedFiles(&lsp.DidChangeWatchedFilesParams{
+	err = h.DidChangeWatchedFiles(&lsp.DidChangeWatchedFilesParams{
 		Changes: []lsp.FileEvent{
 			{URI: uri, Type: lsp.FileChanged},
 			{URI: uri, Type: lsp.FileDeleted},
@@ -132,11 +138,11 @@ func TestDidChangeWatchedFiles_OpenDocumentKeepsBuffer(t *testing.T) {
 	}
 	syncRegistry(t, h, registry, uri)
 
-	byLabel := completionByLabel(t, h, uri)
-	if _, ok := byLabel["OnlyInBuffer"]; !ok {
+	schemas := registry.Schemas()
+	if !hasSchema(schemas, path, "OnlyInBuffer") {
 		t.Error("buffer-only schema is missing after watched-files events")
 	}
-	if _, ok := byLabel["CreateRequest"]; ok {
+	if hasSchema(schemas, path, "CreateRequest") {
 		t.Error("on-disk schema replaced the open buffer after watched-files events")
 	}
 }

@@ -247,6 +247,7 @@ func TestDidChangeWorkspaceFolders_NoOpOnStandaloneKeepsOpenDocs(t *testing.T) {
 		t.Fatalf("DidChangeWorkspaceFolders(no-op): %v", err)
 	}
 	_ = completionItems(t, h, uri, 0, 0)
+	waitForRegistryIdle(t, registry)
 
 	if !hasSchema(registry.Schemas(), schemaPath, "Opened") {
 		t.Fatal("a no-op workspace folder event disabled standalone open document indexing")

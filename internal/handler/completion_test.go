@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,10 @@ func TestCompletion(t *testing.T) {
 
 	if h.InitResult == nil || h.InitResult.Capabilities.CompletionProvider == nil {
 		t.Fatal("expected the server to advertise completionProvider")
+	}
+	wantTriggers := []string{`"`, `'`, `#`, `/`}
+	if got := h.InitResult.Capabilities.CompletionProvider.TriggerCharacters; !slices.Equal(got, wantTriggers) {
+		t.Errorf("triggerCharacters = %v, want %v", got, wantTriggers)
 	}
 
 	uri, content := loadTestdata(t, "definition/internal/search.yaml")
@@ -62,6 +67,29 @@ func TestCompletion(t *testing.T) {
 		if item.TextEdit != nil {
 			t.Errorf("%s: unexpected TextEdit %+v", label, item.TextEdit)
 		}
+	}
+}
+
+func TestCompletion_OutsideRefValue(t *testing.T) {
+	h, registry := newIndexedTestServer(t)
+
+	uri, content := loadTestdata(t, "definition/internal/search.yaml")
+	if err := h.DidOpen(uri, "yaml", content); err != nil {
+		t.Fatalf("didOpen: %v", err)
+	}
+	syncRegistry(t, h, registry, uri)
+
+	// line 2 is "  summary: Search"
+	if items := completionItems(t, h, uri, 2, 5); len(items) != 0 {
+		t.Errorf("expected no completions outside $ref, got %v", labelsOf(items))
+	}
+}
+
+func TestCompletion_DocumentNotFound(t *testing.T) {
+	h, _ := newIndexedTestServer(t)
+
+	if items := completionItems(t, h, "file:///missing.yaml", 0, 0); len(items) != 0 {
+		t.Errorf("expected no completions for an unopened document, got %v", labelsOf(items))
 	}
 }
 
@@ -126,6 +154,15 @@ func completionItems(t *testing.T, h *servertest.Harness, uri lsp.DocumentURI, l
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	var envelope struct {
+		Items json.RawMessage `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		t.Fatalf("unmarshal completion response: %v", err)
+	}
+	if len(envelope.Items) == 0 || string(envelope.Items) == "null" {
+		t.Fatalf("completion items must be a JSON array, got %s", raw)
 	}
 	var list lsp.CompletionList
 	if err := json.Unmarshal(raw, &list); err != nil {

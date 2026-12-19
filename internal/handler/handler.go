@@ -80,8 +80,13 @@ func (h *Handler) Initialize(ctx context.Context, params *lsp.InitializeParams) 
 	h.clientInfo = params.ClientInfo
 
 	return &lsp.InitializeResult{
-		Capabilities: lsp.ServerCapabilities{PositionEncoding: &encoding},
-		ServerInfo:   &lsp.ServerInfo{Name: "oas-ls", Version: "0.1.0"},
+		Capabilities: lsp.ServerCapabilities{
+			PositionEncoding: &encoding,
+			CompletionProvider: &lsp.CompletionOptions{
+				TriggerCharacters: []string{`"`, `'`, `#`, `/`},
+			},
+		},
+		ServerInfo: &lsp.ServerInfo{Name: "oas-ls", Version: "0.1.0"},
 	}, nil
 }
 
@@ -443,7 +448,12 @@ func (h *Handler) DefinitionLinks(ctx context.Context, params *lsp.DefinitionPar
 
 func (h *Handler) Completion(ctx context.Context, params *lsp.CompletionParams) (*lsp.CompletionList, error) {
 	log := h.log.With("operation", "completion")
-	return feature.Completion(ctx, log, params.TextDocument.URI, h.schemaRegistry.Schemas()), nil
+	doc, ok := h.documents.Get(params.TextDocument.URI)
+	if !ok {
+		log.DebugContext(ctx, "document not found", "doc", params.TextDocument.URI)
+		return &lsp.CompletionList{Items: []lsp.CompletionItem{}}, nil
+	}
+	return feature.Completion(ctx, log, doc, params, h.schemaRegistry.Schemas()), nil
 }
 
 func (h *Handler) DidChangeWatchedFiles(ctx context.Context, params *lsp.DidChangeWatchedFilesParams) error {

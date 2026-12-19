@@ -6,10 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dreambrother/oas-ls/internal/file"
 	"github.com/dreambrother/oas-ls/internal/testutil"
 	"github.com/owenrumney/go-lsp/document"
 	"github.com/owenrumney/go-lsp/lsp"
-	"github.com/owenrumney/go-lsp/servertest"
 )
 
 // cancelRecordingDebouncer records the keys passed to Cancel without running
@@ -140,6 +140,11 @@ func TestDidClose_NonFileURI(t *testing.T) {
 func TestDidClose_RestoresDiskContent(t *testing.T) {
 	h, registry := newIndexedTestServer(t)
 	uri, _ := loadTestdata(t, "definition/internal/components.yaml")
+	path, err := file.ToPath(uri)
+	if err != nil {
+		t.Fatalf("uri to path: %v", err)
+	}
+	path = file.CanonicalPath(path)
 	content := "OnlyInBuffer:\n  type: object\n"
 
 	if err := h.DidOpen(uri, "yaml", content); err != nil {
@@ -147,9 +152,8 @@ func TestDidClose_RestoresDiskContent(t *testing.T) {
 	}
 	syncRegistry(t, h, registry, uri)
 
-	byLabel := completionByLabel(t, h, uri)
-	if _, ok := byLabel["OnlyInBuffer"]; !ok {
-		t.Fatalf("completion %q not found after DidOpen", "OnlyInBuffer")
+	if !hasSchema(registry.Schemas(), path, "OnlyInBuffer") {
+		t.Fatalf("schema %q not found after DidOpen: %v", "OnlyInBuffer", registry.Schemas())
 	}
 
 	if err := h.DidClose(uri); err != nil {
@@ -157,23 +161,13 @@ func TestDidClose_RestoresDiskContent(t *testing.T) {
 	}
 	syncRegistry(t, h, registry, uri)
 
-	byLabel = completionByLabel(t, h, uri)
-	if _, ok := byLabel["OnlyInBuffer"]; ok {
+	schemas := registry.Schemas()
+	if hasSchema(schemas, path, "OnlyInBuffer") {
 		t.Error("buffer-only schema is still present after DidClose")
 	}
 	for _, want := range []string{"CreateRequest", "CreateResult", "SomeType"} {
-		if _, ok := byLabel[want]; !ok {
+		if !hasSchema(schemas, path, want) {
 			t.Errorf("disk schema %q was not restored after DidClose", want)
 		}
 	}
-}
-
-func completionByLabel(t *testing.T, h *servertest.Harness, uri lsp.DocumentURI) map[string]lsp.CompletionItem {
-	t.Helper()
-	items := completionItems(t, h, uri, 0, 0)
-	byLabel := make(map[string]lsp.CompletionItem, len(items))
-	for _, item := range items {
-		byLabel[item.Label] = item
-	}
-	return byLabel
 }
